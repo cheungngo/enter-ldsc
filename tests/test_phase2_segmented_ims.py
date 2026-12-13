@@ -53,7 +53,7 @@ def test_ldsc_pp_info_weighting_and_huber_voronoi_mhc_resistance() -> None:
     assert abs(seg.h2_total - true_h2) < abs(naive.h2 - true_h2)
     assert seg.delta_ims_total > 0.0
     assert seg_res.has_flag("MISSING_INFO_EXCLUDED_WITNESSED")
-    assert seg_res.has_flag("HUBER_VORONOI_OUTLIERS_DOWNWEIGHTED")
+    assert seg_res.has_flag("HUBER_MAD_OUTLIERS_DOWNWEIGHTED")
 
 
 def test_oai280b_unequal_overlap_and_genomic_sem_sv() -> None:

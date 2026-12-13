@@ -1,16 +1,18 @@
-"""End-to-end audited Enter-LDSC five-stage pipeline orchestrator.
+"""End-to-end audited Enter-LDSC five-stage pipeline orchestrator (v2.0.0).
 
 Executes Stages 1 -> 5 in deterministic topological order (VII-J DAG), records every
 Result[T] in an X-Form-Index-v4 Merkle ledger, verifies BAR_INCREMENT == 0 via Oai280-C,
-and writes atomic JSON outputs when `output_dir` is provided.
+and writes transactional output bundles (ledger.json, oai280c_verification.json,
+report.html, checksums.sha256, COMPLETE sentinel) when `output_dir` is provided.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
 
@@ -20,10 +22,7 @@ from enter_ldsc.governance.ledger import (
     verify_bar_increment_gate,
 )
 from enter_ldsc.ld.summit_rp import SummitLDResult, compute_summit_rp_ld_scores
-from enter_ldsc.pair.ldspec_cancel import (
-    compute_proximal_pair_ld_scores,
-    fit_ldspec_pair_ldsc,
-)
+from enter_ldsc.pair.ldspec_cancel import build_pair_score_design, fit_ldspec_pair_ldsc
 from enter_ldsc.pleiotropy.phbc_jpep import fit_jpep_epigenomic_partition, fit_phbc_pleiotropy
 from enter_ldsc.regress.segmented_ims import fit_ldsc_pp_segmented
 from enter_ldsc.survival.aft_chrono import fit_aft_ldsc_h2
@@ -34,6 +33,7 @@ from enter_ldsc.types import (
     Lifted,
     MissingReason,
 )
+from enter_ldsc.visualization.report import generate_html_report
 
 
 @dataclass(frozen=True)
@@ -45,7 +45,65 @@ class PipelineRunOutput:
     oai280c_report: Oai280CVerificationReport
     ledger_dict: Dict[str, Any]
     ledger_path: Optional[Path] = None
+    report_path: Optional[Path] = None
+    checksums_path: Optional[Path] = None
+    complete_sentinel_path: Optional[Path] = None
     bar_increment: int = BAR_INCREMENT
+
+
+def _file_sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def verify_bundle_integrity(bundle_dir: Union[str, Path]) -> Dict[str, Any]:
+    """Verify transactional output bundle: COMPLETE sentinel, checksums.sha256, and Oai280-C ledger."""
+    bdir = Path(bundle_dir)
+    sentinel = bdir / "COMPLETE"
+    checksums_file = bdir / "checksums.sha256"
+    ledger_file = bdir / "ledger.json"
+
+    errors: List[str] = []
+    if not sentinel.exists():
+        errors.append("Missing COMPLETE sentinel file.")
+    if not checksums_file.exists():
+        errors.append("Missing checksums.sha256 manifest.")
+    if not ledger_file.exists():
+        errors.append("Missing ledger.json.")
+
+    checked_files = 0
+    if checksums_file.exists():
+        for line in checksums_file.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            parts = line.split("  ", 1)
+            if len(parts) != 2:
+                errors.append(f"Malformed checksum line: {line!r}")
+                continue
+            expected_hex, rel_name = parts
+            target = bdir / rel_name
+            if not target.exists():
+                errors.append(f"Checksum target missing: {rel_name}")
+            else:
+                actual_hex = _file_sha256(target)
+                if actual_hex != expected_hex:
+                    errors.append(f"Checksum mismatch for {rel_name}")
+                checked_files += 1
+
+    oai_passed = False
+    if ledger_file.exists():
+        ledger_dict = json.loads(ledger_file.read_text(encoding="utf-8"))
+        rep = verify_bar_increment_gate(ledger_dict)
+        oai_passed = rep.passed
+        if not rep.passed:
+            errors.extend(rep.violations)
+
+    return {
+        "passed": bool(len(errors) == 0 and oai_passed),
+        "checked_files": checked_files,
+        "oai280c_passed": oai_passed,
+        "errors": errors,
+    }
 
 
 def run_synthetic_five_stage_pipeline(
@@ -62,7 +120,6 @@ def run_synthetic_five_stage_pipeline(
     latent = rng.standard_normal((n_samples, 6))
     loadings = rng.normal(0.0, 0.35, size=(6, n_snps))
     raw_g = latent @ loadings + rng.standard_normal((n_samples, n_snps))
-    # Add local AR(1) LD correlation across neighboring SNPs
     for j in range(1, n_snps):
         raw_g[:, j] = 0.55 * raw_g[:, j - 1] + np.sqrt(1.0 - 0.55 ** 2) * raw_g[:, j]
     genotypes = (raw_g > -0.4).astype(np.float64) + (raw_g > 0.7).astype(np.float64)
@@ -70,11 +127,12 @@ def run_synthetic_five_stage_pipeline(
 
     ledger = MerkleLedger(run_id=run_id)
 
-    # Stage 1: SUMMIT+ Paving-Certified Random-Projection LD
+    # Stage 1: SUMMIT+ Paving-Certified Random-Projection LD (with empirical validation)
     stage1 = compute_summit_rp_ld_scores(
         genotypes=genotypes,
         n_pcs=3,
         n_probes=64,
+        n_replicates=2,
         probe_family="sylvester_hadamard",
         seed=seed,
     )
@@ -95,7 +153,6 @@ def run_synthetic_five_stage_pipeline(
     true_h2 = 0.28
     expected_chi2 = 1.0 + (n_gwas * true_h2 / float(n_snps)) * info_raw * ld_rp
     chi2_obs = rng.chisquare(df=1, size=n_snps) * expected_chi2
-    # Inject one mega-locus outlier (MHC-like) to exercise Huber-Voronoi downweighting
     chi2_obs[15] *= 25.0
 
     stage2 = fit_ldsc_pp_segmented(
@@ -126,26 +183,25 @@ def run_synthetic_five_stage_pipeline(
     )
     ledger.append_result("stage3_aft_chrono", stage3, depends_on=("stage1_summit_rp",))
 
-    # Stage 4: LDSPEC+ Sign-Cancellation & Holonomy Pair-LDSC
+    # Stage 4: LDSPEC+ Sign-Cancellation & Holonomy Pair-LDSC (carrying real PairScoreDesign)
     x_std = (genotypes - np.mean(genotypes, axis=0)) / np.maximum(np.std(genotypes, axis=0, ddof=1), 1e-8)
     r_mat = (x_std.T @ x_std) / float(n_samples - 1)
-    ld_single, ld_pair, _ = compute_proximal_pair_ld_scores(
+    pair_design = build_pair_score_design(
         ld_matrix=r_mat,
         positions=positions,
         pair_distance_bins=((0.0, 15_000.0),),
     )
     chi2_pair = np.maximum(
         1.0
-        + n_gwas * (0.0015 * ld_single - 0.00018 * ld_pair[:, 0])
+        + n_gwas * (0.0015 * pair_design.ld_single - 0.00018 * pair_design.ld_pair[:, 0])
         + rng.normal(0.0, 0.25, size=n_snps),
         0.05,
     )
     stage4 = fit_ldspec_pair_ldsc(
         chi2=chi2_pair,
-        ld_single=ld_single,
-        ld_pair=ld_pair,
         n_sample=n_gwas,
         n_blocks=6,
+        pair_design=pair_design,
     )
     ledger.append_result("stage4_ldspec_pair", stage4, depends_on=("stage1_summit_rp",))
 
@@ -165,19 +221,23 @@ def run_synthetic_five_stage_pipeline(
     )
     ledger.append_result("stage5_phbc", stage5_phbc, depends_on=("stage2_ldsc_pp_ims",))
 
-    # J-PEP across 3 synthetic epigenomic annotations
+    # Non-collinear epigenomic annotations (EL-020 / EL-023: distinct SNP memberships)
+    idx_arr = np.arange(n_snps)
+    m_enh = (idx_arr % 3 == 0).astype(np.float64)
+    m_pro = (idx_arr % 3 == 1).astype(np.float64)
+    m_bg = (idx_arr % 3 == 2).astype(np.float64)
     ann_weights = np.column_stack(
         [
-            ld_rp * 0.55,
-            ld_rp * 0.30,
-            ld_rp * 0.15,
+            ld_rp * (0.1 + 0.9 * m_enh),
+            ld_rp * (0.1 + 0.9 * m_pro),
+            ld_rp * (0.1 + 0.9 * m_bg),
         ]
     )
     stage5_jpep = fit_jpep_epigenomic_partition(
         chi2=chi2_obs,
         ld_annotations=ann_weights,
         n_sample=n_gwas,
-        m_per_annotation=np.array([n_snps * 0.5, n_snps * 0.3, n_snps * 0.2]),
+        m_per_annotation=np.array([float(np.sum(m_enh)), float(np.sum(m_pro)), float(np.sum(m_bg))]),
         annotation_names=("Brain_Enhancer", "Glia_Promoter", "Background"),
         input_scale=EvidenceScale.LIABILITY,
     )
@@ -187,11 +247,16 @@ def run_synthetic_five_stage_pipeline(
     oai280c = verify_bar_increment_gate(ledger_dict)
 
     out_path: Optional[Path] = None
+    report_path: Optional[Path] = None
+    checksums_path: Optional[Path] = None
+    sentinel_path: Optional[Path] = None
+
     if output_dir is not None:
         out_dir = Path(output_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
         out_path = ledger.write_atomic(out_dir / "ledger.json")
-        (out_dir / "oai280c_verification.json").write_text(
+        oai_path = out_dir / "oai280c_verification.json"
+        oai_path.write_text(
             json.dumps(
                 {
                     "passed": oai280c.passed,
@@ -200,6 +265,8 @@ def run_synthetic_five_stage_pipeline(
                     "merkle_root": ledger.merkle_root,
                     "merkle_root_valid": oai280c.merkle_root_valid,
                     "dag_acyclic": oai280c.dag_acyclic,
+                    "schema_valid": oai280c.schema_valid,
+                    "unique_step_ids": oai280c.unique_step_ids,
                     "violations": list(oai280c.violations),
                 },
                 indent=2,
@@ -208,6 +275,19 @@ def run_synthetic_five_stage_pipeline(
             + "\n",
             encoding="utf-8",
         )
+        report_path = out_dir / "report.html"
+        generate_html_report(ledger_dict, output_path=report_path)
+
+        # Write deterministic checksums.sha256 and COMPLETE sentinel
+        checksum_lines = [
+            f"{_file_sha256(p)}  {p.name}"
+            for p in (out_path, oai_path, report_path)
+        ]
+        checksums_path = out_dir / "checksums.sha256"
+        checksums_path.write_text("\n".join(checksum_lines) + "\n", encoding="utf-8")
+
+        sentinel_path = out_dir / "COMPLETE"
+        sentinel_path.write_text(f"run_id={run_id}\nmerkle_root={ledger.merkle_root}\n", encoding="utf-8")
 
     return PipelineRunOutput(
         run_id=run_id,
@@ -215,4 +295,7 @@ def run_synthetic_five_stage_pipeline(
         oai280c_report=oai280c,
         ledger_dict=ledger_dict,
         ledger_path=out_path,
+        report_path=report_path,
+        checksums_path=checksums_path,
+        complete_sentinel_path=sentinel_path,
     )

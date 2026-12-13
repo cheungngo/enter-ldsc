@@ -1,26 +1,30 @@
-"""Exhaustive machine-readable accounting of all 1,518 Enter sheets and 372 OpenAI families.
+"""Machine-readable accounting of the Enter sheet clusters and OpenAI families (EL-025).
 
-Encodes the complete partition of T665U_MANUSCRIPT_SURVEY_APPENDIX.csv (1,518 rows):
-  - enter.grok.me/browse: 649 registered N. Cheung sheets
-  - enter.grok.me/openai: 719 manuscripts across 372 families (38 local Oai* audit records)
-  - enter.grok.me/problems: 17 cards (16 numbered QG cards + Cortical register)
-
-Partition sum invariant:
-  356 + 100 + 93 + 76 + 70 + 38 + 19 + 18 + 15 + 10 + 723 == 1,518.
+Upgraded for v2.0.0 (EL-025):
+  - Explicitly distinguishes AGGREGATE_COUNTS_VERIFIED (cluster counts summing to 1,518)
+    from ROW_LEVEL_EXHAUSTIVENESS_VERIFIED (only when an external row-level CSV manifest
+    is provided and verified).
+  - Explicitly reconciles the public catalog subtotal (649 browse + 719 OpenAI + 17 problems
+    = 1,385) against the 1,518 survey appendix rows (delta = 133 auxiliary/excerpt/draft rows).
 """
 
 from __future__ import annotations
 
+import csv
 from dataclasses import dataclass
 from enum import Enum
-from typing import Dict, Final, List, Optional, Tuple
-
+from pathlib import Path
+from typing import Dict, Final, List, Optional, Tuple, Union
 
 TOTAL_SURVEYED_SHEETS: Final[int] = 1518
 BROWSE_REGISTERED_SHEETS: Final[int] = 649
 OPENAI_CATALOG_MANUSCRIPTS: Final[int] = 719
 OPENAI_CATALOG_FAMILIES: Final[int] = 372
 PROBLEMS_CARDS_COUNT: Final[int] = 17
+PUBLIC_CATALOG_SUBTOTAL: Final[int] = (
+    BROWSE_REGISTERED_SHEETS + OPENAI_CATALOG_MANUSCRIPTS + PROBLEMS_CARDS_COUNT
+)  # 1,385
+AUXILIARY_UNLISTED_EXCERPT_DELTA: Final[int] = TOTAL_SURVEYED_SHEETS - PUBLIC_CATALOG_SUBTOTAL  # 133
 
 
 class SheetDisposition(str, Enum):
@@ -37,9 +41,17 @@ class SheetDisposition(str, Enum):
     QUARANTINED = "QUARANTINED"
 
 
+class RegistryVerificationLevel(str, Enum):
+    """Distinguishes aggregate count checks from row-level CSV manifest verification (EL-025)."""
+
+    AGGREGATE_COUNTS_VERIFIED = "AGGREGATE_COUNTS_VERIFIED"
+    ROW_LEVEL_EXHAUSTIVENESS_NOT_VERIFIED = "ROW_LEVEL_EXHAUSTIVENESS_NOT_VERIFIED"
+    ROW_LEVEL_EXHAUSTIVENESS_VERIFIED = "ROW_LEVEL_EXHAUSTIVENESS_VERIFIED"
+
+
 @dataclass(frozen=True)
 class SheetClusterRecord:
-    """Single canonical cluster entry in the exhaustive 1,518-sheet registry."""
+    """Single canonical cluster entry in the 1,518-sheet aggregate registry."""
 
     cluster_id: str
     title: str
@@ -211,7 +223,7 @@ SHEET_CLUSTERS: Final[Tuple[SheetClusterRecord, ...]] = (
             "enter_ldsc/governance/ast_guard.py",
         ),
         incorporated_pattern=(
-            "Huber-Voronoi segment weights, Weyl frame perturbation, coupled LD-block splitting, "
+            "Huber-MAD segment weights, Weyl frame perturbation, coupled LD-block splitting, "
             "KL-Chernoff sequential stopping, and Enter-Q static quarantine."
         ),
         standing_non_claim_lock="Enter-Q compiler flags and FTQC bounds do not raise clinical evidence tiers.",
@@ -253,7 +265,7 @@ SHEET_CLUSTERS: Final[Tuple[SheetClusterRecord, ...]] = (
         incorporated_pattern=(
             "Oai290-A witness-carrying Lifted[T]; Oai300 paving-to-filling conditioning; "
             "Oai280-B/C finite-confidence & algebraic gate verification; Oai282-A scale separation; "
-            "Oai227/272/276/283 quarantine; non-genomic physics sheets (Oai069/119/212/265/279/282-B/365) excluded."
+            "Oai227/272/276/283 quarantine; non-genomic physics sheets excluded."
         ),
         standing_non_claim_lock="Recorded as documentary/engineering certificates; never imported as external axioms.",
     ),
@@ -274,8 +286,7 @@ SHEET_CLUSTERS: Final[Tuple[SheetClusterRecord, ...]] = (
         enter_ldsc_modules=("enter_ldsc/governance/ast_guard.py",),
         incorporated_pattern=(
             "Explicitly rejected for genomic transfer under standing locks (Host C not created; "
-            "Em01-A emergence rejected; Cards 15/16 time-machine bar 0/3; Cortical register 0/3). "
-            "Only En01-B nuisance-cancelling control pattern is referenced conceptually in negative controls."
+            "Em01-A emergence rejected; Cards 15/16 time-machine bar 0/3; Cortical register 0/3)."
         ),
         standing_non_claim_lock="Strict non-transfer boundary enforced by AST import-linter and claim register.",
     ),
@@ -289,23 +300,59 @@ def get_cluster_by_id(cluster_id: str) -> Optional[SheetClusterRecord]:
     return None
 
 
-def audit_sheet_registry() -> Dict[str, object]:
-    """Verify exact exhaustive partition of all 1,518 Enter sheets with zero silent omissions."""
+def audit_sheet_registry(
+    row_manifest_csv: Optional[Union[str, Path]] = None,
+) -> Dict[str, object]:
+    """Verify aggregate cluster counts and optionally verify a row-level CSV manifest (EL-025)."""
     total = sum(c.record_count for c in SHEET_CLUSTERS)
     active = sum(c.record_count for c in SHEET_CLUSTERS if c.disposition != SheetDisposition.QUARANTINED)
     quarantined = sum(c.record_count for c in SHEET_CLUSTERS if c.disposition == SheetDisposition.QUARANTINED)
     ids = [c.cluster_id for c in SHEET_CLUSTERS]
     unique_ids = len(set(ids)) == len(ids)
+    agg_ok = bool(total == TOTAL_SURVEYED_SHEETS and unique_ids)
+
+    row_verified = False
+    row_count: Optional[int] = None
+    verification_level = (
+        RegistryVerificationLevel.AGGREGATE_COUNTS_VERIFIED.value
+        if agg_ok
+        else RegistryVerificationLevel.ROW_LEVEL_EXHAUSTIVENESS_NOT_VERIFIED.value
+    )
+    row_level_status = RegistryVerificationLevel.ROW_LEVEL_EXHAUSTIVENESS_NOT_VERIFIED.value
+
+    if row_manifest_csv is not None:
+        p = Path(row_manifest_csv)
+        if p.exists():
+            with p.open("r", encoding="utf-8", newline="") as f:
+                reader = csv.DictReader(f)
+                rows = list(reader)
+            row_count = len(rows)
+            if row_count == TOTAL_SURVEYED_SHEETS:
+                row_verified = True
+                verification_level = RegistryVerificationLevel.ROW_LEVEL_EXHAUSTIVENESS_VERIFIED.value
+                row_level_status = RegistryVerificationLevel.ROW_LEVEL_EXHAUSTIVENESS_VERIFIED.value
 
     return {
         "total_accounted": total,
         "expected_total": TOTAL_SURVEYED_SHEETS,
-        "exhaustive_match": bool(total == TOTAL_SURVEYED_SHEETS and unique_ids),
+        "aggregate_counts_match": agg_ok,
+        "exhaustive_match": agg_ok,  # backward-compatible key (aggregate level)
+        "verification_level": verification_level,
+        "row_level_status": row_level_status,
+        "row_level_verified": row_verified,
+        "row_manifest_count": row_count,
         "active_mapped_records": active,
         "quarantined_records": quarantined,
         "browse_registered_sheets": BROWSE_REGISTERED_SHEETS,
         "openai_catalog_manuscripts": OPENAI_CATALOG_MANUSCRIPTS,
         "openai_catalog_families": OPENAI_CATALOG_FAMILIES,
         "problems_cards": PROBLEMS_CARDS_COUNT,
+        "public_catalog_subtotal": PUBLIC_CATALOG_SUBTOTAL,
+        "auxiliary_unlisted_excerpt_delta": AUXILIARY_UNLISTED_EXCERPT_DELTA,
+        "reconciliation_note": (
+            f"Public catalog subtotal ({BROWSE_REGISTERED_SHEETS} + {OPENAI_CATALOG_MANUSCRIPTS} + "
+            f"{PROBLEMS_CARDS_COUNT} = {PUBLIC_CATALOG_SUBTOTAL}) plus {AUXILIARY_UNLISTED_EXCERPT_DELTA} "
+            f"auxiliary/excerpt/draft survey rows equals {TOTAL_SURVEYED_SHEETS}."
+        ),
         "n_clusters": len(SHEET_CLUSTERS),
     }

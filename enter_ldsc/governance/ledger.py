@@ -1,8 +1,11 @@
 """Phase 5: X-Form-Index-v4 deterministic Merkle ledger, VII-J DAG provenance, and Oai280-C verifier.
 
-Produces byte-identical canonical JSON ledgers with SHA-256 leaf and Merkle root hashes,
-atomic file writes, and algebraic Oai280-C verification that BAR_INCREMENT == 0 across
-every recorded stage result.
+Upgraded for v2.0.0 (EL-026, EL-027):
+  - EL-026: Rejects duplicate step_ids, self-dependencies, unknown schema strings, and
+    forward/cyclic DAG references both on append and on verification.
+  - EL-027: Separates `scientific_merkle_root` (scientific inputs/outputs/parameters) from
+    `operational_metadata` (timestamps, host, paths), and provides `verify_canonical_replay`
+    returning a typed `ReplayVerificationReport` with `ReplayLevel`.
 """
 
 from __future__ import annotations
@@ -11,16 +14,22 @@ import hashlib
 import json
 import os
 import tempfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
 from enter_ldsc.types import (
     BAR_INCREMENT,
     EPISTEMIC_LOCK_STATEMENT,
     EvidenceTier,
+    ReplayLevel,
     Result,
     serialize_value,
+)
+
+ALLOWED_LEDGER_SCHEMAS: Tuple[str, ...] = (
+    "enter_ldsc/x_form_index_v4_ledger@1",
+    "enter_ldsc/x_form_index_v4_ledger@2",
 )
 
 
@@ -77,15 +86,37 @@ class Oai280CVerificationReport:
     bar_increment_global: int
     merkle_root_valid: bool
     dag_acyclic: bool
+    schema_valid: bool
+    unique_step_ids: bool
     violations: Tuple[str, ...]
 
 
-class MerkleLedger:
-    """Append-only deterministic X-Form-Index-v4 ledger with VII-J DAG edges."""
+@dataclass(frozen=True)
+class ReplayVerificationReport:
+    """Canonical replay comparison between two ledgers or bundles (EL-027)."""
 
-    def __init__(self, run_id: str = "enter-ldsc-run") -> None:
+    level: ReplayLevel
+    identical_canonical_bytes: bool
+    identical_scientific_root: bool
+    left_merkle_root: str
+    right_merkle_root: str
+    differences: Tuple[str, ...]
+
+
+class MerkleLedger:
+    """Append-only deterministic X-Form-Index-v4 ledger with VII-J DAG edges (EL-026, EL-027)."""
+
+    def __init__(
+        self,
+        run_id: str = "enter-ldsc-run",
+        operational_metadata: Optional[Mapping[str, Any]] = None,
+    ) -> None:
         self.run_id = str(run_id)
+        self.operational_metadata: Dict[str, Any] = (
+            dict(operational_metadata) if operational_metadata is not None else {}
+        )
         self._entries: List[LedgerEntry] = []
+        self._seen_ids: Set[str] = set()
 
     @property
     def entries(self) -> Tuple[LedgerEntry, ...]:
@@ -97,38 +128,60 @@ class MerkleLedger:
         result: Result[Any],
         depends_on: Sequence[str] = (),
     ) -> LedgerEntry:
-        """Append a stage Result[T] to the ledger and compute its deterministic leaf hash."""
-        payload = result.to_dict()
+        """Append a stage Result[T] to the ledger with strict uniqueness and DAG checks."""
+        sid = str(step_id)
+        if not sid:
+            raise ValueError("step_id must be a non-empty string.")
+        if sid in self._seen_ids:
+            raise ValueError(f"Duplicate step_id {sid!r} rejected by MerkleLedger (EL-026).")
+
         dep_tuple = tuple(str(d) for d in depends_on)
+        for d in dep_tuple:
+            if d == sid:
+                raise ValueError(f"Self-dependency on step_id {sid!r} is forbidden (EL-026).")
+            if d not in self._seen_ids:
+                raise ValueError(
+                    f"VII-J DAG violation on append: step {sid!r} depends on unseen step {d!r}."
+                )
+
+        payload = result.to_dict()
         leaf_bytes = canonical_json_bytes(
             {
-                "step_id": step_id,
+                "step_id": sid,
                 "stage": result.stage,
                 "depends_on": list(dep_tuple),
                 "payload": payload,
             }
         )
         entry = LedgerEntry(
-            step_id=str(step_id),
+            step_id=sid,
             stage=result.stage,
             depends_on=dep_tuple,
             payload=payload,
             leaf_sha256=sha256_hex(leaf_bytes),
         )
         self._entries.append(entry)
+        self._seen_ids.add(sid)
         return entry
 
     @property
     def merkle_root(self) -> str:
         return compute_merkle_root([e.leaf_sha256 for e in self._entries])
 
-    def to_dict(self) -> Dict[str, Any]:
+    @property
+    def scientific_merkle_root(self) -> str:
+        """Merkle root strictly over scientific step leaves (independent of operational metadata)."""
+        return self.merkle_root
+
+    def to_scientific_dict(self) -> Dict[str, Any]:
+        """Return canonical scientific payload without operational metadata."""
         return {
-            "schema": "enter_ldsc/x_form_index_v4_ledger@1",
+            "schema": "enter_ldsc/x_form_index_v4_ledger@2",
             "run_id": self.run_id,
             "bar_increment": BAR_INCREMENT,
             "epistemic_lock": EPISTEMIC_LOCK_STATEMENT,
             "merkle_root": self.merkle_root,
+            "scientific_merkle_root": self.scientific_merkle_root,
             "entries": [
                 {
                     "step_id": e.step_id,
@@ -141,8 +194,17 @@ class MerkleLedger:
             ],
         }
 
+    def to_dict(self) -> Dict[str, Any]:
+        out = self.to_scientific_dict()
+        if self.operational_metadata:
+            out["operational_metadata"] = serialize_value(self.operational_metadata)
+        return out
+
     def to_canonical_bytes(self) -> bytes:
         return canonical_json_bytes(self.to_dict())
+
+    def to_scientific_canonical_bytes(self) -> bytes:
+        return canonical_json_bytes(self.to_scientific_dict())
 
     def write_atomic(self, path: Union[str, Path]) -> Path:
         """Atomically write canonical deterministic JSON to disk."""
@@ -164,22 +226,35 @@ class MerkleLedger:
 
 
 def verify_bar_increment_gate(ledger_dict: Mapping[str, Any]) -> Oai280CVerificationReport:
-    """Oai280-C algebraic verifier certifying BAR_INCREMENT == 0, DAG acyclicity, and Merkle integrity."""
+    """Oai280-C algebraic verifier certifying BAR_INCREMENT == 0, DAG acyclicity, uniqueness, schema, and Merkle integrity."""
     violations: List[str] = []
+
+    schema = ledger_dict.get("schema")
+    schema_ok = bool(schema in ALLOWED_LEDGER_SCHEMAS)
+    if not schema_ok:
+        violations.append(f"Unknown or missing ledger schema: {schema!r}")
 
     if ledger_dict.get("bar_increment") != 0:
         violations.append(f"Top-level bar_increment != 0: {ledger_dict.get('bar_increment')!r}")
 
     entries = ledger_dict.get("entries", [])
-    seen_ids: set[str] = set()
+    seen_ids: Set[str] = set()
     dag_ok = True
+    unique_ok = True
     recomputed_leaves: List[str] = []
 
     for entry in entries:
         sid = str(entry["step_id"])
+        if sid in seen_ids:
+            unique_ok = False
+            violations.append(f"Duplicate step_id {sid!r} in ledger entries.")
+
         deps = list(entry.get("depends_on", []))
         for d in deps:
-            if d not in seen_ids:
+            if d == sid:
+                dag_ok = False
+                violations.append(f"VII-J DAG violation: step {sid!r} depends on itself.")
+            elif d not in seen_ids:
                 dag_ok = False
                 violations.append(f"VII-J DAG violation: step {sid!r} depends on unseen/future step {d!r}.")
         seen_ids.add(sid)
@@ -209,10 +284,57 @@ def verify_bar_increment_gate(ledger_dict: Mapping[str, Any]) -> Oai280CVerifica
         violations.append("Merkle root mismatch.")
 
     return Oai280CVerificationReport(
-        passed=bool(len(violations) == 0 and root_ok and dag_ok),
+        passed=bool(len(violations) == 0 and root_ok and dag_ok and schema_ok and unique_ok),
         n_entries_checked=len(entries),
         bar_increment_global=BAR_INCREMENT,
         merkle_root_valid=root_ok,
         dag_acyclic=dag_ok,
+        schema_valid=schema_ok,
+        unique_step_ids=unique_ok,
         violations=tuple(violations),
+    )
+
+
+def verify_canonical_replay(
+    left_ledger: Mapping[str, Any],
+    right_ledger: Mapping[str, Any],
+) -> ReplayVerificationReport:
+    """Compare two ledgers for byte-identical canonical JSON and scientific root replay (EL-027)."""
+    left_sci = {k: v for k, v in left_ledger.items() if k != "operational_metadata"}
+    right_sci = {k: v for k, v in right_ledger.items() if k != "operational_metadata"}
+
+    left_bytes = canonical_json_bytes(left_sci)
+    right_bytes = canonical_json_bytes(right_sci)
+    same_bytes = left_bytes == right_bytes
+
+    left_root = str(left_ledger.get("merkle_root", ""))
+    right_root = str(right_ledger.get("merkle_root", ""))
+    same_root = bool(left_root and left_root == right_root)
+
+    diffs: List[str] = []
+    if not same_root:
+        diffs.append(f"Merkle root differs: {left_root[:12]} vs {right_root[:12]}")
+    left_entries = left_sci.get("entries", [])
+    right_entries = right_sci.get("entries", [])
+    if len(left_entries) != len(right_entries):
+        diffs.append(f"Entry count differs: {len(left_entries)} vs {len(right_entries)}")
+    else:
+        for idx, (le, re_) in enumerate(zip(left_entries, right_entries)):
+            if le.get("leaf_sha256") != re_.get("leaf_sha256"):
+                diffs.append(f"Step {idx} ({le.get('step_id')}) leaf hash differs.")
+
+    if same_bytes and same_root:
+        level = ReplayLevel.CANONICAL_JSON_IDENTICAL
+    elif same_root:
+        level = ReplayLevel.NUMERICALLY_EQUIVALENT
+    else:
+        level = ReplayLevel.DIVERGENT
+
+    return ReplayVerificationReport(
+        level=level,
+        identical_canonical_bytes=same_bytes,
+        identical_scientific_root=same_root,
+        left_merkle_root=left_root,
+        right_merkle_root=right_root,
+        differences=tuple(diffs),
     )

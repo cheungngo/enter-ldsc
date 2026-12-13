@@ -1,20 +1,19 @@
 cff-version: 1.2.0
+message: "If you use Enter-LDSC in academic work, please cite it as below."
 title: "Enter-LDSC: Audited Python 3 Genomic LD Score Regression Engine"
-message: "If you use Enter-LDSC in your research, please cite this repository."
-type: software
-version: "1.0.0"
-date-released: "2026-12-13"
+version: "2.0.0"
+date-released: "2026-12-14"
 license: MIT
 authors:
   - family-names: Cheung
     given-names: Ngo
+repository-code: "https://github.com/cheungngo/enter-ldsc"
 keywords:
-  - LDSC
+  - ldsc
   - heritability
-  - SUMMIT
-  - LDSC++
-  - AFT-LDSC
-  - LDSPEC
-  - PHBC
-  - J-PEP
-  - enter-core
+  - genetic-correlation
+  - gwas
+  - summit
+  - ldspec
+  - aft-ldsc
+  - genomic-sem

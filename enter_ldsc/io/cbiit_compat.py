@@ -2,11 +2,11 @@
 
 All potentially missing SNP-level fields (INFO, MAF/EAF, Z, N) are wrapped in
 Oai290-A witness-carrying Lifted[float] containers rather than silently coerced to 0.0.
+Missing genetic map (CM) columns are preserved as None rather than fabricated zero arrays (EL-030).
 """
 
 from __future__ import annotations
 
-import gzip
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple, Union
@@ -30,6 +30,7 @@ class SumstatsTable:
     eaf: Tuple[Lifted[float], ...]
     chrom: Optional[Tuple[int, ...]] = None
     bp: Optional[Tuple[int, ...]] = None
+    genome_build: Optional[str] = None
 
     def __len__(self) -> int:
         return len(self.snp)
@@ -54,18 +55,47 @@ class SumstatsTable:
 
 @dataclass(frozen=True)
 class LDScoreTable:
-    """Typed CBIIT/ldsc-compatible LD score table."""
+    """Typed CBIIT/ldsc-compatible LD score table.
+
+    `cm` is Optional (None when absent in the source file) so undefined genetic map
+    positions are never conflated with genuine 0.0 cM coordinates (EL-030).
+    """
 
     snp: Tuple[str, ...]
     chrom: Tuple[int, ...]
     bp: Tuple[int, ...]
-    cm: Tuple[float, ...]
+    cm: Optional[Tuple[float, ...]]
     annotation_names: Tuple[str, ...]
     scores: np.ndarray  # shape (M, C)
     m_total: Optional[np.ndarray] = None  # shape (C,)
+    genome_build: Optional[str] = None
 
     def __len__(self) -> int:
         return len(self.snp)
+
+    @property
+    def has_genetic_map(self) -> bool:
+        return self.cm is not None
+
+    def select_column(self, column: Optional[str] = None) -> Tuple[int, str]:
+        """Resolve a single LD annotation column unambiguously (EL-029).
+
+        When multiple annotation columns are present, raises ValueError unless
+        `column` is explicitly specified.
+        """
+        if column is None:
+            if len(self.annotation_names) == 1:
+                return 0, self.annotation_names[0]
+            raise ValueError(
+                f"Ambiguous multi-column LD score table with columns {self.annotation_names!r}; "
+                "specify `ld_column` explicitly rather than silently selecting column 0 (EL-029)."
+            )
+        if column not in self.annotation_names:
+            raise ValueError(
+                f"Requested LD column {column!r} not found in {self.annotation_names!r}."
+            )
+        idx = self.annotation_names.index(column)
+        return idx, column
 
 
 @dataclass(frozen=True)
@@ -76,7 +106,7 @@ class PlinkGenotypes:
     snp: Tuple[str, ...]
     chrom: Tuple[int, ...]
     bp: Tuple[int, ...]
-    cm: Tuple[float, ...]
+    cm: Optional[Tuple[float, ...]]
     a1: Tuple[str, ...]
     a2: Tuple[str, ...]
     sample_ids: Tuple[str, ...]
@@ -122,7 +152,7 @@ def _lift_numeric_series(
     return tuple(out)
 
 
-def read_sumstats(path: Union[str, Path]) -> SumstatsTable:
+def read_sumstats(path: Union[str, Path], genome_build: Optional[str] = None) -> SumstatsTable:
     """Read a CBIIT/ldsc or bulik/ldsc .sumstats[.gz] file with Lifted[T] witnesses."""
     p = Path(path)
     df = pd.read_csv(p, sep=r"\s+", compression="infer")
@@ -135,7 +165,6 @@ def read_sumstats(path: Union[str, Path]) -> SumstatsTable:
     a1 = tuple(df[upper_map["A1"]].astype(str).str.upper().tolist())
     a2 = tuple(df[upper_map["A2"]].astype(str).str.upper().tolist())
 
-    # Z-score can come from Z, or signed sqrt(CHI2) if BETA/SE provided
     if "Z" in upper_map:
         z_lifted = _lift_numeric_series(df, ("Z",), MissingReason.MISSING_SUMMARY_STAT, snps)
     elif "BETA" in upper_map and "SE" in upper_map:
@@ -185,6 +214,7 @@ def read_sumstats(path: Union[str, Path]) -> SumstatsTable:
         eaf=eaf_lifted,
         chrom=chrom,
         bp=bp,
+        genome_build=genome_build,
     )
 
 
@@ -201,19 +231,26 @@ def write_sumstats(table: SumstatsTable, path: Union[str, Path]) -> Path:
 def read_ldscores(
     path: Union[str, Path],
     m_path: Optional[Union[str, Path]] = None,
+    genome_build: Optional[str] = None,
 ) -> LDScoreTable:
-    """Read a CBIIT/ldsc or bulik/ldsc .l2.ldscore[.gz] file and optional .M/.M_5_50 file."""
+    """Read a CBIIT/ldsc or bulik/ldsc .l2.ldscore[.gz] file and optional .M/.M_5_50 file.
+
+    Preserves missing CM columns as None rather than fabricating 0.0 arrays (EL-030).
+    """
     p = Path(path)
     df = pd.read_csv(p, sep=r"\s+", compression="infer")
     for req in ("CHR", "SNP", "BP"):
         if req not in df.columns:
             raise ValueError(f"Required LD score column {req!r} missing from {p}")
 
-    cm_vals = (
-        pd.to_numeric(df["CM"], errors="raise").to_numpy(dtype=np.float64)
-        if "CM" in df.columns
-        else np.zeros(len(df), dtype=np.float64)
-    )
+    if "CM" in df.columns:
+        cm_raw = pd.to_numeric(df["CM"], errors="coerce").to_numpy(dtype=np.float64)
+        cm_tuple: Optional[Tuple[float, ...]] = (
+            tuple(float(x) for x in cm_raw.tolist()) if np.all(np.isfinite(cm_raw)) else None
+        )
+    else:
+        cm_tuple = None
+
     meta_cols = {"CHR", "SNP", "BP", "CM", "MAF"}
     annot_cols = [c for c in df.columns if c not in meta_cols]
     if not annot_cols:
@@ -233,10 +270,11 @@ def read_ldscores(
         snp=tuple(df["SNP"].astype(str).tolist()),
         chrom=tuple(int(x) for x in df["CHR"].tolist()),
         bp=tuple(int(x) for x in df["BP"].tolist()),
-        cm=tuple(float(x) for x in cm_vals.tolist()),
+        cm=cm_tuple,
         annotation_names=tuple(annot_cols),
         scores=scores,
         m_total=m_total,
+        genome_build=genome_build,
     )
 
 
@@ -252,8 +290,9 @@ def write_ldscores(
         "CHR": list(table.chrom),
         "SNP": list(table.snp),
         "BP": list(table.bp),
-        "CM": list(table.cm),
     }
+    if table.cm is not None:
+        data["CM"] = list(table.cm)
     for idx, col in enumerate(table.annotation_names):
         data[col] = table.scores[:, idx]
     df = pd.DataFrame(data)
@@ -291,8 +330,11 @@ def read_ldlink_table(path: Union[str, Path]) -> LDScoreTable:
         df["CHR"] = 1
     if "BP" not in df.columns:
         df["BP"] = np.arange(1, len(df) + 1)
-    if "CM" not in df.columns:
-        df["CM"] = 0.0
+    cm_tuple: Optional[Tuple[float, ...]] = (
+        tuple(float(x) for x in pd.to_numeric(df["CM"], errors="raise").tolist())
+        if "CM" in df.columns
+        else None
+    )
     score_cols = [c for c in df.columns if c not in {"CHR", "SNP", "BP", "CM", "MAF", "Alleles"}]
     if not score_cols:
         raise ValueError(f"No LD score columns found in LDlink table {p}")
@@ -300,7 +342,7 @@ def read_ldlink_table(path: Union[str, Path]) -> LDScoreTable:
         snp=tuple(df["SNP"].astype(str).tolist()),
         chrom=tuple(int(str(x).replace("chr", "")) for x in df["CHR"].tolist()),
         bp=tuple(int(str(x).split(":")[-1]) for x in df["BP"].tolist()),
-        cm=tuple(float(x) for x in df["CM"].tolist()),
+        cm=cm_tuple,
         annotation_names=tuple(score_cols),
         scores=df[score_cols].to_numpy(dtype=np.float64),
     )
@@ -341,8 +383,6 @@ def write_plink_bed(
         for sid in fam_ids:
             ffam.write(f"{sid}\t{sid}\t0\t0\t0\t-9\n")
 
-    # PLINK1 SNP-major binary encoding:
-    # 0b00 -> 2 (hom A1), 0b01 -> missing, 0b10 -> 1 (het), 0b11 -> 0 (hom A2)
     bytes_per_snp = (n_samples + 3) // 4
     buf = bytearray([0x6C, 0x1B, 0x01])
     for j in range(n_snps):
@@ -396,7 +436,6 @@ def read_plink_bed(prefix: Union[str, Path]) -> PlinkGenotypes:
     if len(raw) != expected_len:
         raise ValueError(f"PLINK .bed length mismatch: expected {expected_len}, got {len(raw)}")
 
-    # Vectorized 2-bit decoding
     payload = np.frombuffer(raw, dtype=np.uint8, offset=3).reshape(n_snps, bytes_per_snp)
     codes = np.empty((n_snps, bytes_per_snp * 4), dtype=np.uint8)
     codes[:, 0::4] = payload & 0b11
@@ -405,17 +444,23 @@ def read_plink_bed(prefix: Union[str, Path]) -> PlinkGenotypes:
     codes[:, 3::4] = (payload >> 6) & 0b11
     codes = codes[:, :n_samples]
 
-    # Map: 0 -> 2.0, 1 -> NaN (missing, never 0.0), 2 -> 1.0, 3 -> 0.0
     lut = np.array([2.0, np.nan, 1.0, 0.0], dtype=np.float64)
-    geno = lut[codes].T  # shape (N, M)
+    geno = lut[codes].T
     missing_rate = np.mean(~np.isfinite(geno), axis=0)
+
+    cm_vals = pd.to_numeric(bim["CM"], errors="coerce").to_numpy(dtype=np.float64)
+    cm_tuple: Optional[Tuple[float, ...]] = (
+        tuple(float(x) for x in cm_vals.tolist())
+        if np.all(np.isfinite(cm_vals)) and np.any(cm_vals != 0.0)
+        else None
+    )
 
     return PlinkGenotypes(
         genotypes=geno,
         snp=tuple(bim["SNP"].astype(str).tolist()),
         chrom=tuple(int(x) for x in bim["CHR"].tolist()),
         bp=tuple(int(x) for x in bim["BP"].tolist()),
-        cm=tuple(float(x) for x in bim["CM"].tolist()),
+        cm=cm_tuple,
         a1=tuple(bim["A1"].astype(str).str.upper().tolist()),
         a2=tuple(bim["A2"].astype(str).str.upper().tolist()),
         sample_ids=tuple(fam["IID"].astype(str).tolist()),

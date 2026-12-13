@@ -3,9 +3,9 @@
 Enforces two standing structural invariants across all Enter-LDSC stages:
   1. BAR_INCREMENT = 0: Heritability, genetic correlation, or partitioning estimates
      never promote observational genetic associations into H3 clinical efficacy.
-  2. bot_MISS != 0.0: Missing INFO scores, MAFs, alleles, or variances are represented
-     by strict MissingSentinel / Lifted[T] witnesses that raise TypeError on numeric
-     coercion or arithmetic.
+  2. bot_MISS != 0.0: Missing INFO scores, MAFs, alleles, SNP universes, or variances are
+     represented by strict MissingSentinel / Lifted[T] witnesses that raise TypeError on
+     numeric coercion or arithmetic.
 """
 
 from __future__ import annotations
@@ -30,22 +30,38 @@ EPISTEMIC_LOCK_STATEMENT: Final[str] = (
 class MissingReason(str, Enum):
     """Typed reasons for witness-carrying missingness (Oai290-A / bot_MISS != 0.0)."""
 
+    INPUT_MISSING = "INPUT_MISSING"
     MISSING_INFO_SCORE = "MISSING_INFO_SCORE"
     MISSING_MAF = "MISSING_MAF"
     MISSING_SAMPLE_SIZE = "MISSING_SAMPLE_SIZE"
     MISSING_SUMMARY_STAT = "MISSING_SUMMARY_STAT"
+    MODEL_UNIVERSE_UNKNOWN = "MODEL_UNIVERSE_UNKNOWN"
     PALINDROMIC_AMBIGUOUS = "PALINDROMIC_AMBIGUOUS"
+    ALLELE_AMBIGUOUS = "ALLELE_AMBIGUOUS"
     ALLELE_MISMATCH = "ALLELE_MISMATCH"
     ALLELE_SWAP_DETECTED = "ALLELE_SWAP_DETECTED"
+    DUPLICATE_VARIANT = "DUPLICATE_VARIANT"
+    BUILD_MISMATCH = "BUILD_MISMATCH"
     LOW_INFO_EXCLUDED = "LOW_INFO_EXCLUDED"
+    LD_REFERENCE_UNAVAILABLE = "LD_REFERENCE_UNAVAILABLE"
     LD_MISMATCH_QUARANTINED = "LD_MISMATCH_QUARANTINED"
+    RANK_DEFICIENT = "RANK_DEFICIENT"
+    JACKKNIFE_FAILED = "JACKKNIFE_FAILED"
+    INVALID_VARIANCE = "INVALID_VARIANCE"
+    NONPOSITIVE_DENOMINATOR = "NONPOSITIVE_DENOMINATOR"
+    SHARED_FRACTION_UNDEFINED = "SHARED_FRACTION_UNDEFINED"
     CENSORING_TAIL_UNSTABLE = "CENSORING_TAIL_UNSTABLE"
+    CLOCK_COMPARISON_NOT_EVALUABLE = "CLOCK_COMPARISON_NOT_EVALUABLE"
     LEDGER_ORIENTATION_CONFLICT = "LEDGER_ORIENTATION_CONFLICT"
     SUBSPACE_RANK_COLLAPSE = "SUBSPACE_RANK_COLLAPSE"
     SCALE_CONFLATION_BLOCKED = "SCALE_CONFLATION_BLOCKED"
+    DOUBLE_LIABILITY_TRANSFORM_BLOCKED = "DOUBLE_LIABILITY_TRANSFORM_BLOCKED"
+    SCALE_UNVERIFIED = "SCALE_UNVERIFIED"
     INSUFFICIENT_SNPS = "INSUFFICIENT_SNPS"
     DEGENERATE_VARIANCE = "DEGENERATE_VARIANCE"
+    BACKEND_UNAVAILABLE = "BACKEND_UNAVAILABLE"
     EXPERIMENTAL_QUARANTINED = "EXPERIMENTAL_QUARANTINED"
+    EXPERIMENTAL_ONLY = "EXPERIMENTAL_ONLY"
     NOT_EVALUATED = "NOT_EVALUATED"
     INVALID_INPUT = "INVALID_INPUT"
 
@@ -56,6 +72,7 @@ class EvidenceScale(str, Enum):
     OBSERVED = "OBSERVED"
     LIABILITY = "LIABILITY"
     Z_SCORE = "Z_SCORE"
+    UNKNOWN = "UNKNOWN"
 
 
 class LedgerOrientation(str, Enum):
@@ -72,6 +89,182 @@ class EvidenceTier(str, Enum):
     H1_HERITABILITY_OR_RG = "H1_HERITABILITY_OR_RG"
     H2_PARTITIONED_OR_PAIR_MECHANISM = "H2_PARTITIONED_OR_PAIR_MECHANISM"
     H3_CLINICAL_NEVER_PROMOTED = "H3_CLINICAL_NEVER_PROMOTED"
+
+
+class UncertaintyStatus(str, Enum):
+    """Explicit uncertainty validity state (replaces silent SE variance floors)."""
+
+    ESTIMATED = "estimated"
+    FIXED_PARAMETER = "fixed_parameter"
+    DEGENERATE = "degenerate"
+    INSUFFICIENT_BLOCKS = "insufficient_blocks"
+    NUMERICALLY_INVALID = "numerically_invalid"
+    NOT_EVALUATED = "not_evaluated"
+
+
+class EstimateStatus(str, Enum):
+    """Explicit scientific point-estimate status."""
+
+    NOT_RUN = "not_run"
+    INVALID = "invalid"
+    ESTIMATED = "estimated"
+    ESTIMATED_UNSTABLE = "estimated_unstable"
+    NOT_IDENTIFIABLE = "not_identifiable"
+
+
+class ValidationStatus(str, Enum):
+    """Explicit method validation tier."""
+
+    UNVALIDATED = "unvalidated"
+    INTERNAL_TESTED = "internal_tested"
+    SIMULATION_CALIBRATED = "simulation_calibrated"
+    REFERENCE_VERIFIED = "reference_verified"
+    EXTERNALLY_REPLICATED = "externally_replicated"
+
+
+class InterpretationScope(str, Enum):
+    """Explicit scientific interpretation boundary."""
+
+    DESCRIPTIVE = "descriptive"
+    GENOME_WIDE_ASSOCIATION = "genome_wide_association"
+    GENETIC_COVARIANCE = "genetic_covariance"
+    CONDITIONAL_ENRICHMENT = "conditional_enrichment"
+    MODEL_BASED_PARTITION = "model_based_partition"
+    EXPERIMENTAL_DIAGNOSTIC = "experimental_diagnostic"
+
+
+class RegressionMode(str, Enum):
+    """Explicit separation between reference LDSC modes and Enter extensions."""
+
+    CLASSICAL_LDSC = "classical_ldsc"
+    CBIIT_COMPATIBLE = "cbiit_compatible"
+    ENTER_INFO_WEIGHTED = "enter_info_weighted"
+    ENTER_SEGMENTED = "enter_segmented"
+    ENTER_ROBUST = "enter_robust"
+    EXPERIMENTAL = "experimental"
+
+
+class RGUncertaintyMethod(str, Enum):
+    """Genetic correlation uncertainty estimator selection."""
+
+    RATIO_JACKKNIFE = "ratio_jackknife"
+    FULL_COVARIANCE_DELTA = "full_covariance_delta"
+    MARGINAL_DELTA_EXPLORATORY = "marginal_delta_exploratory"
+
+
+class SketchValidationStatus(str, Enum):
+    """Random-projection validation status (separates finiteness from verified accuracy)."""
+
+    NOT_EVALUATED = "not_evaluated"
+    FINITE = "finite"
+    EMPIRICALLY_CHECKED = "empirically_checked"
+    ERROR_WITHIN_TOLERANCE = "error_within_tolerance"
+    THEOREM_ASSUMPTIONS_VERIFIED = "theorem_assumptions_verified"
+    FAILED = "failed"
+
+
+class FrameAuditScope(str, Enum):
+    """Scope of LD-frame perturbation comparison."""
+
+    EXACT_SMALL_MATRIX = "exact_small_matrix"
+    PREDECLARED_SUBSET = "predeclared_subset"
+    STRATIFIED_SUBSET = "stratified_subset"
+    BLOCKWISE = "blockwise"
+    MATRIX_FREE_APPROXIMATION = "matrix_free_approximation"
+
+
+class LDComputationMode(str, Enum):
+    """LD score computation engine selection."""
+
+    EXACT_DENSE_REFERENCE = "exact_dense_reference"
+    EXACT_WINDOWED = "exact_windowed"
+    RANDOM_PROJECTION = "random_projection"
+    APPROXIMATE_EXPERIMENTAL = "approximate_experimental"
+
+
+class PartitionConstraint(str, Enum):
+    """Explicit parameter vs variance constraints in annotation partitioning."""
+
+    UNCONSTRAINED = "unconstrained"
+    NONNEGATIVE_COMPONENTS = "nonnegative_components"
+    NONNEGATIVE_PREDICTED_VARIANCE = "nonnegative_predicted_variance"
+    DISJOINT_VARIANCE_PARTITION = "disjoint_variance_partition"
+
+
+class AlignmentStatus(str, Enum):
+    """Explicit allele alignment status for signed variant matching."""
+
+    EXACT = "exact"
+    SWAPPED = "swapped"
+    COMPLEMENT = "complement"
+    COMPLEMENT_SWAPPED = "complement_swapped"
+    PALINDROMIC_AMBIGUOUS = "palindromic_ambiguous"
+    ALLELE_MISMATCH = "allele_mismatch"
+    BUILD_MISMATCH = "build_mismatch"
+    DUPLICATE_VARIANT = "duplicate_variant"
+    REFERENCE_MISSING = "reference_missing"
+    NOT_EVALUATED = "not_evaluated"
+
+
+class ReplayLevel(str, Enum):
+    """Explicit replay verification level."""
+
+    ROOT_IDENTICAL = "ROOT_IDENTICAL"
+    LEAVES_IDENTICAL = "LEAVES_IDENTICAL"
+    CANONICAL_JSON_IDENTICAL = "CANONICAL_JSON_IDENTICAL"
+    BUNDLE_IDENTICAL = "BUNDLE_IDENTICAL"
+    NUMERICALLY_EQUIVALENT = "NUMERICALLY_EQUIVALENT"
+    SCIENTIFICALLY_EQUIVALENT = "SCIENTIFICALLY_EQUIVALENT"
+    DECISION_EQUIVALENT = "DECISION_EQUIVALENT"
+    DIVERGENT = "DIVERGENT"
+
+
+@dataclass(frozen=True)
+class ScaleMetadata:
+    """Complete observed-to-liability scale provenance record."""
+
+    input_scale: EvidenceScale
+    output_scale: EvidenceScale
+    transformation_name: Optional[str] = None
+    population_prevalence: Optional[float] = None
+    sample_prevalence: Optional[float] = None
+    transformation_factor: Optional[float] = None
+    prevalence_source: Optional[str] = None
+    uncertainty_propagated: bool = False
+    verified: bool = False
+
+
+@dataclass(frozen=True)
+class VariantUniverse:
+    """Explicit separation between reference, LD-score, and regression SNP universes."""
+
+    n_reference_variants: int
+    n_ld_score_variants: int
+    n_regression_variants: int
+    n_harmonized_variants: int
+    n_weight_variants: int
+    m_model: Optional[float]
+    m_source: str
+    universe_hash: str
+
+
+@dataclass(frozen=True)
+class EvidenceAssessment:
+    """Multi-axis scientific evidence record decoupling validity from interpretation."""
+
+    estimate_status: EstimateStatus
+    uncertainty_status: UncertaintyStatus
+    reference_validation: ValidationStatus
+    interpretation_scope: InterpretationScope
+    mechanistic_claim_established: bool = False
+    clinical_claim_established: bool = False
+    bar_increment: int = BAR_INCREMENT
+
+    def __post_init__(self) -> None:
+        if self.bar_increment != 0:
+            raise ValueError("BAR_INCREMENT must remain 0 in EvidenceAssessment.")
+        if self.clinical_claim_established:
+            raise ValueError("BAR_INCREMENT = 0: clinical_claim_established must remain False.")
 
 
 class MissingSentinel:
@@ -155,7 +348,6 @@ class MissingSentinel:
         return self._raise(">=")
 
     def __eq__(self, other: object) -> bool:
-        # Missing values are never equal to 0.0 or any numeric value; equal only by sentinel identity/reason.
         if isinstance(other, MissingSentinel):
             return self.reason == other.reason and self.detail == other.detail
         return False
@@ -190,12 +382,7 @@ def is_missing(value: Any) -> bool:
 
 @dataclass(frozen=True)
 class Lifted(Generic[T]):
-    """Oai290-A witness-carrying value wrapper enforcing bot_MISS != 0.0.
-
-    Every scalar genomic input or estimate that may be absent (INFO score, MAF,
-    summary statistic, or blocked variance estimate) is carried in Lifted[T]
-    rather than coerced to 0.0.
-    """
+    """Oai290-A witness-carrying value wrapper enforcing bot_MISS != 0.0."""
 
     _value: Union[T, MissingSentinel]
     witness: Tuple[Tuple[str, Any], ...] = ()
@@ -284,7 +471,7 @@ class AuditFlag:
 
 @dataclass(frozen=True)
 class Result(Generic[T]):
-    """Pure typed return envelope for all five Enter-LDSC stages."""
+    """Pure typed return envelope for all Enter-LDSC stages."""
 
     value: Union[T, Lifted[T], MissingSentinel]
     stage: str
@@ -294,6 +481,7 @@ class Result(Generic[T]):
     scale: EvidenceScale = EvidenceScale.OBSERVED
     tier: EvidenceTier = EvidenceTier.H1_HERITABILITY_OR_RG
     bar_increment: int = BAR_INCREMENT
+    evidence: Optional[EvidenceAssessment] = None
 
     def __post_init__(self) -> None:
         if self.bar_increment != 0:
@@ -315,7 +503,7 @@ class Result(Generic[T]):
         return any(f.code == code for f in self.flags)
 
     def to_dict(self) -> Dict[str, Any]:
-        return {
+        out: Dict[str, Any] = {
             "stage": self.stage,
             "schema": self.schema,
             "ok": self.ok,
@@ -326,6 +514,9 @@ class Result(Generic[T]):
             "flags": [f.to_dict() for f in self.flags],
             "certificates": serialize_value(self.certificates),
         }
+        if self.evidence is not None:
+            out["evidence"] = serialize_value(self.evidence)
+        return out
 
 
 def serialize_value(obj: Any) -> Any:

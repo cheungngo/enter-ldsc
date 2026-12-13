@@ -48,8 +48,8 @@ def test_ldspec_stabilizing_selection_and_block_split_zero_double_count() -> Non
     null_c = relative_sign_cancellation_index([0.001, -0.001, 0.0005, -0.0005], [0.01] * 4)
     opp_c = relative_sign_cancellation_index([0.05, -0.05, 0.04, -0.04], [0.005] * 4)
     coh_c = relative_sign_cancellation_index([-0.04, -0.05, -0.03, -0.04], [0.005] * 4)
-    assert null_c.classification == "TRUE_NULL"
-    assert opp_c.classification == "OPPOSING_SIGN_CANCELLATION"
+    assert null_c.classification == "NO_DETECTABLE_LOCAL_SIGNAL"
+    assert opp_c.classification == "OPPOSING_SIGN_PATTERN"
     assert coh_c.classification == "COHERENT_SIGN"
 
 

@@ -1,0 +1,66 @@
+schema_version: "2.0.0"
+package: "enter-ldsc"
+epistemic_locks:
+  bar_increment: 0
+  missing_distinct_from_zero: true
+
+claims:
+  - id: CLM-001
+    finding_ids: [EL-001, EL-002]
+    statement: "Cross-trait harmonization enforces signed allele alignment (exact, swapped, complement, complement-swapped), excludes ambiguous palindromic and mismatched SNPs, rejects genome-build mismatches, and tracks VariantUniverse counts."
+    validation_status: internal_tested
+    verified_by:
+      - tests/test_v2_comprehensive.py::test_el001_el002_signed_harmonize_and_variant_universe
+      - enter_ldsc.governance.negative_controls.run_vpvnp_bridge0_suite
+
+  - id: CLM-002
+    finding_ids: [EL-003, EL-004, EL-005, EL-006]
+    statement: "Classical LDSC implements two-step WLS (default threshold 30.0), separate regression vs. weighting LD scores, ratio-jackknife and full-covariance delta rg SEs, full q x q Genomic SEM sampling covariance V, and estimator-matched segmented block jackknife."
+    validation_status: internal_tested
+    verified_by:
+      - tests/test_v2_comprehensive.py::test_el003_el004_twostep_and_separate_weight_ld
+      - tests/test_v2_comprehensive.py::test_el005_ratio_jackknife_rg_and_genomic_sem_full_v
+      - tests/test_v2_comprehensive.py::test_el006_segmented_single_segment_and_estimator_matched_jackknife
+
+  - id: CLM-003
+    finding_ids: [EL-007, EL-008, EL-009]
+    statement: "QR/SVD WLS excludes exact zero-weight rows without floor contamination, diagnoses rank deficiency and conditioning, and evaluates standard errors without synthetic floors."
+    validation_status: internal_tested
+    verified_by:
+      - tests/test_v2_comprehensive.py::test_el007_el008_el009_qr_wls_zero_weights_rank_and_floor_free_se
+
+  - id: CLM-004
+    finding_ids: [EL-010, EL-011, EL-012, EL-013]
+    statement: "Chunked exact windowed LD matches dense computation to machine precision without allocating an M x M matrix; SUMMIT+ RP explicitly reports probe family resolution, empirical subset validation, and frame audit scope."
+    validation_status: internal_tested
+    verified_by:
+      - tests/test_v2_comprehensive.py::test_el010_el013_summit_rp_validation_frame_and_chunked_windowed_ld
+      - benchmarks/run_phase_benchmarks.py
+
+  - id: CLM-005
+    finding_ids: [EL-014, EL-015]
+    statement: "AFT-LDSC+ validates shape_k > 0, tags log-normal scaling as UNVALIDATED, and returns Lifted.missing(CLOCK_COMPARISON_NOT_EVALUABLE) when stratum effective sample sizes are absent."
+    validation_status: internal_tested
+    verified_by:
+      - tests/test_v2_comprehensive.py::test_el014_el015_aft_validation_and_clock_split
+
+  - id: CLM-006
+    finding_ids: [EL-016, EL-017, EL-018]
+    statement: "LDSPEC+ carries real CoupledBlockSplitAudit via PairScoreDesign (or Lifted.missing(NOT_EVALUATED)), verifies pair-count conservation, and reports uncertainty-aware RSCI with Cochran's Q."
+    validation_status: internal_tested
+    verified_by:
+      - tests/test_v2_comprehensive.py::test_el016_el018_ldspec_design_conservation_and_cochran_q
+
+  - id: CLM-007
+    finding_ids: [EL-019, EL-020, EL-021, EL-022]
+    statement: "J-PEP removes y-1 zero-clipping bias, audits annotation collinearity and overlap, verifies simplex-QP KKT optimality, and PHBC blocks double liability transformation and zero-denominator shared fractions."
+    validation_status: internal_tested
+    verified_by:
+      - tests/test_v2_comprehensive.py::test_el019_el022_jpep_and_phbc_scientific_contracts
+
+  - id: CLM-008
+    finding_ids: [EL-023, EL-024, EL-025, EL-026, EL-027, EL-028, EL-029, EL-030]
+    statement: "Governance verifies 0 AST violations, 16,384-state truth table, aggregate 1,518-sheet reconciliation (1,385 public + 133 auxiliary), 9/9 VPVNP-Bridge-0 controls, Monte Carlo null calibration, Merkle DAG uniqueness, canonical replay, and transactional bundle integrity."
+    validation_status: internal_tested
+    verified_by:
+      - tests/test_v2_comprehensive.py::test_el024_el030_governance_calibration_replay_bundle_and_cli

@@ -1,59 +1,62 @@
-# Enter-LDSC
+# Enter-LDSC v2.0.0
 
-**Audited Python 3 Genomic LD Score Regression Engine (`enter-ldsc` v1.0.0)**
+**Audited, floor-free Linkage Disequilibrium Score Regression (`h2`, `rg`, Genomic SEM `S/V`, bounded-memory LD, survival AFT-LDSC+, pair-LD LDSPEC+, and partitioned pleiotropy PHBC/J-PEP) with deterministic Merkle provenance and epistemic governance.**
 
-`Enter-LDSC` unifies five 2025–2026 LD Score Regression frontiers (**SUMMIT+**, **LDSC++**, **AFT-LDSC+**, **LDSPEC+**, and **PHBC / J-PEP**) and **CBIIT/ldsc** Python 3 compatibility onto a single audited kernel interoperable with `enter-core` (and standalone-ready for clean CI runners). Every stage returns a pure, typed `Result[T]` envelope with `Lifted[T]` witness-carrying missingness (`Oai290-A`), deterministic `X-Form-Index-v4` SHA-256 Merkle ledger provenance, and two standing structural invariants:
+## Key Scientific & Engineering Capabilities
 
-- **`BAR_INCREMENT = 0`**: Heritability, genetic correlation, pair covariance, and epigenomic partitioning never promote observational genetic associations into H3 clinical efficacy.
-- **`⊥_MISS ≠ 0.0`**: Missing INFO scores, MAFs, summary statistics, or blocked variance estimates are carried in strict `MissingSentinel` / `Lifted[T]` containers that raise `TypeError` on numeric coercion or arithmetic—enforced statically by `enter-ldsc lint`.
+- **Classical & CBIIT-Compatible LDSC (`enter_ldsc/regress/segmented_ims.py`):**
+  - Default two-step WLS (`two_step_threshold=30.0`), separate regression vs. weighting LD scores (`weight_ld_scores`), chromosome-aware delete-block jackknife, and unclipped ratio-jackknife `rg` with full $q \times q$ Genomic SEM sampling covariance $V$.
+  - Optional continuous INFO-attenuated segmented LDSC++ with estimator-matched segmented jackknife and Huber-MAD outlier downweighting.
+- **Signed Allele Harmonization & Variant Accounting (`enter_ldsc/io/harmonize.py`):**
+  - Mandatory signed alignment for cross-trait `rg` (exact, swapped, complement, complement-swapped), ambiguous palindromic exclusion, genome-build mismatch rejection, and explicit `VariantUniverse` accounting (`M_model` vs. `M_regression`).
+- **Floor-Free QR/SVD Numerics (`enter_ldsc/numerics/wls.py`, `enter_ldsc/uncertainty/jackknife.py`):**
+  - Exact exclusion of zero-weight rows, rank/conditioning diagnostics, and `Lifted[T]` missingness (`\bot_MISS != 0.0`) with zero synthetic SE floors.
+- **Bounded-Memory LD & SUMMIT+ Random Projection (`enter_ldsc/ld/summit_rp.py`, `enter_ldsc/compute/planner.py`):**
+  - Chunked exact windowed LD matching dense calculation to machine precision without allocating $M \times M$ matrices, plus batched Sylvester-Hadamard / Rademacher RP-LD with empirical subset validation (`RPValidationReport`) and memory-budget planning (`enter-ldsc plan`).
+- **Survival, Pair-LD, and Partitioned Pleiotropy Modules:**
+  - **AFT-LDSC+ (`enter_ldsc/survival/aft_chrono.py`):** Right-censored Weibull/Exponential heritability with dual-ledger orientation guard, explicit-`n_eff` clock drift audit, and `UNVALIDATED` tagging for log-normal mode.
+  - **LDSPEC+ (`enter_ldsc/pair/ldspec_cancel.py`):** `PairScoreDesign` with pair-count conservation audit and uncertainty-aware opposing-sign diagnostics (RSCI + Cochran's $Q$).
+  - **PHBC & J-PEP (`enter_ldsc/pleiotropy/phbc_jpep.py`):** Unbiased null J-PEP (no $\chi^2 - 1$ zero-clipping), annotation collinearity/overlap diagnostics, KKT-verified simplex-QP projection, and double-liability-transform guard.
+- **Epistemic Governance & Deterministic Provenance (`enter_ldsc/governance/`):**
+  - Standing epistemic locks: **`BAR_INCREMENT = 0`** (no statistical association is promoted to causal/clinical proof) and **$\perp_{\text{MISS}} \neq 0.0$**.
+  - AST static guard (`0` violations), exhaustive $2^{14} = 16{,}384$-state governance truth table, 9-case VPVNP-Bridge-0 negative controls, Monte Carlo null calibration, Merkle DAG ledger with `CANONICAL_JSON_IDENTICAL` replay, transactional output bundles with SHA-256 checksums, and static HTML diagnostic reports (Panels A–H).
 
-## Unified Moment Equation
-
-$$
-\mathbb{E}[\chi_j^2 \mid I_j, C] = 1 + N_{\mathrm{eff}} a + N_{\mathrm{eff}} \cdot w(I_j) \cdot \left[\sum_c \tau_c \tilde{\ell}_{j,c}^{(\mathrm{RP})} + \sum_k \omega_k \ell_{j,k}^{(\mathrm{pair})}\right] + \delta_{\mathrm{IMS}}(j)
-$$
-
-| Stage | Frontier Method | Module | Enter-Sheet Certificates |
-| :--- | :--- | :--- | :--- |
-| **Phase 0** | CBIIT/ldsc Python 3 I/O & Harmonization | `enter_ldsc/io/cbiit_compat.py`, `harmonize.py`, `types.py` | `Oai290-A` (`Lifted[T]`), `VPVNP-Bridge-0` allele-swap Kriging audit |
-| **Stage 1** | **SUMMIT+** Genome-Wide RP-LD | `enter_ldsc/ld/summit_rp.py` | `Oai300-Paving-Audit-A`, `GRH-v9` Sylvester-Hadamard gap, `P2-GramRate-ST`, `P1-Cheb-A`, `Enter-Frame-Perturb-A` |
-| **Stage 2** | **LDSC++** Segmented & INFO-Weighted WLS + Genomic SEM | `enter_ldsc/regress/segmented_ims.py` | `X-Kernel-IMS-A` ($\sum_b \chi_b^2 = 1$), `IX-E-3`, `Enter-Voronoi-Cone-A`, `Oai280-B` |
-| **Stage 3** | **AFT-LDSC+** Survival & Age-of-Onset LDSC | `enter_ldsc/survival/aft_chrono.py` | `Dual-Ledger-Temporal-A`, `Dual-Ledger-Chrono-DM-Backward-A`, `X-Fisher-Clock-ST`, `P1-TwoClock-A`, `Chrono-Extract-A`, `X-Stokes-Resurgence-GS-A` |
-| **Stage 4** | **LDSPEC+** Proximal SNP-Pair Stabilizing Selection | `enter_ldsc/pair/ldspec_cancel.py` | `P2-Rel-Cancel-ST` (RSCI), `Masullo-Causal-Disp-A`, `P2-Holonomy-ST`, `Enter-Coupled-Block-Split-A` |
-| **Stage 5** | **PHBC & J-PEP** Pleiotropy & Epigenomic Partitioning | `enter_ldsc/pleiotropy/phbc_jpep.py` | `P1-Subspace-A`, `X-Horizon-Slack-ST`, `P12-Seesaw-ST`, `Pos-Split-A`, `I-C-CERT`, `Oai282-A`, `VPVNP-Tower-Cut-A` |
-| **Governance** | Negative Controls, AST Guard, Merkle Ledger & 1,518-Sheet Registry | `enter_ldsc/governance/` | `VPVNP-Bridge-0`, `VPVNP-Border-Audit-A`, `Oai280-C`, `X-Form-Index-v4`, `Enter-Q` |
-
-## Installation
+## Quickstart
 
 ```bash
-# Standalone installation (works cleanly in CI without enter-core on PyPI)
 pip install -e ".[dev]"
 
-# With enter-core>=0.4.0 wired
-pip install -e ".[core,dev]"
+# Environment & dependency diagnostics
+enter-ldsc doctor
+
+# Memory-budget planner for large GWAS / LD panels
+enter-ldsc plan --n-samples 500 --n-snps 100000 --memory-mb 512
+
+# Run classical two-step LDSC h2 or harmonized cross-trait rg
+enter-ldsc h2 --sumstats trait1.sumstats.gz --ld eur_w_ld_chr.l2.ldscore.gz --m-file eur_w_ld_chr.l2.M
+enter-ldsc rg --sumstats1 trait1.sumstats.gz --sumstats2 trait2.sumstats.gz --ld eur_w_ld_chr.l2.ldscore.gz
+
+# Run audited 5-stage synthetic demo + transactional bundle + HTML report
+enter-ldsc demo --out ./demo_bundle
+enter-ldsc verify-ledger ./demo_bundle/ledger.json
+
+# Governance & release-readiness verification
+enter-ldsc lint enter_ldsc
+enter-ldsc truth-table
+enter-ldsc verify-controls --calibrate
+enter-ldsc readiness
 ```
 
-## Quickstart CLI
+## Documentation
+
+- [Mathematical & Statistical Specification](docs/mathematics/METHODS_SPEC.md)
+- [Known Limitations & Scope Boundaries](docs/KNOWN_LIMITATIONS.md)
+- [Release Criteria & Verification Gates](docs/RELEASE_CRITERIA.md)
+- [Machine-Readable Claims Registry](docs/claims/claims.yaml)
+
+## Testing & Benchmarks
 
 ```bash
-# 1. Static AST zero-imputation, BAR_INCREMENT=0, and Enter-Q quarantine guard
-enter-ldsc lint enter_ldsc/
-
-# 2. Verify exhaustive accounting of all 1,518 surveyed Enter sheets & 372 OpenAI families
-enter-ldsc audit-sheets --strict
-
-# 3. Run mandatory VPVNP-Bridge-0 negative-control CI gate (7 stress tests)
-enter-ldsc verify-controls
-
-# 4. Run full deterministic 5-stage synthetic demo with Merkle ledger output
-enter-ldsc demo --output-dir ./demo_out
-
-# 5. Run six-phase benchmark verification
+pytest -v
 python benchmarks/run_phase_benchmarks.py --quick
 ```
-
-## Exhaustive Enter-Sheet & OpenAI Accounting
-
-All **1,518** records in `T665U_MANUSCRIPT_SURVEY_APPENDIX.csv` across `enter.grok.me/browse` (649 registered N. Cheung sheets), `enter.grok.me/openai` (719 manuscripts across 372 families), and `enter.grok.me/problems` (17 cards) are explicitly mapped or quarantined in `enter_ldsc/governance/sheet_registry.py` (`356 + 100 + 93 + 76 + 70 + 38 + 19 + 18 + 15 + 10 + 723 = 1,518`). Experimental diagnostics (`VPVNP-CAT0-Price-A` CAT(0) cross-ancestry curvature) live in the statically quarantined leaf package `enter_ldsc/experimental/` and emit `ExperimentalWarning` (ADR-005).
-
-See `docs/ARCHITECTURE.md` and `docs/SHEET_CROSSWALK.md` for complete mathematical specifications and non-claim locks.

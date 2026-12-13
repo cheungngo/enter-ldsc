@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "enter-ldsc"
-version = "1.0.0"
-description = "Audited Python 3 LD Score Regression engine unifying SUMMIT+, LDSC++ IMS-segmented regression, AFT-LDSC+, LDSPEC+, PHBC/J-PEP, and CBIIT/ldsc parity under formal Enter-sheet certificates (BAR_INCREMENT=0, bot_MISS!=0.0)."
+version = "2.0.0"
+description = "Audited Python 3 LD Score Regression engine unifying CBIIT two-step parity, SUMMIT+, LDSC++ IMS-segmented regression, AFT-LDSC+, LDSPEC+, and PHBC/J-PEP under formal Enter-sheet certificates (BAR_INCREMENT=0, bot_MISS!=0.0)."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -25,7 +25,7 @@ keywords = [
     "enter-core",
 ]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Science/Research",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.10",

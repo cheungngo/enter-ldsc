@@ -1,19 +1,14 @@
-"""Phase 5: Static AST guard enforcing bot_MISS != 0.0, BAR_INCREMENT = 0, and Enter-Q quarantine.
+"""Phase 5: Static AST guard enforcing bot_MISS != 0.0, BAR_INCREMENT = 0, and v2.0.0 statistical locks.
 
 Checks Python source files for:
-  1. Silent zero-imputation patterns:
-     - `.fillna(0)` / `.fillna(0.0)`
-     - `np.nan_to_num(..., nan=0)` or positional zero
-     - `.get(key, 0)` / `.get(key, 0.0)`
-     - `.where(cond, 0)` / `.mask(cond, 0)` / `np.where(cond, 0, x)` / `np.where(cond, x, 0)`
-     - `getattr(obj, name, 0)`
-     - `defaultdict(int)` / `defaultdict(float)`
-     (Bypassable ONLY with an explicit `# enter-ldsc: allow-zero-default` comment on the line.)
-  2. Structural lock tampering:
-     - Any assignment or `setattr` / `globals()` mutation of `BAR_INCREMENT` outside `enter_ldsc/types.py`.
-  3. Enter-Q / C10 quarantine boundary:
-     - Production modules under `enter_ldsc/` (excluding `enter_ldsc/experimental/` and tests)
-       must never import `enter_ldsc.experimental` or quarantined C10 modules.
+  1. Silent zero-imputation patterns (.fillna(0), np.nan_to_num, .get(k, 0), .where(c, 0),
+     .mask(c, 0), .filled(0), getattr(..., 0), defaultdict(int/float)).
+     (Bypassable ONLY with `# enter-ldsc: allow-zero-default` on the line.)
+  2. Structural lock tampering: reassignment or setattr on BAR_INCREMENT outside types.py.
+  3. Enter-Q / C10 quarantine boundary: production modules cannot import enter_ldsc.experimental.
+  4. v2.0.0 statistical guardrails:
+     - Forbidden `1e-18` synthetic SE/variance floor constants (EL-009).
+     - Forbidden `np.maximum(y - 1.0, 0.0)` chi2 response clipping (EL-019).
 """
 
 from __future__ import annotations
@@ -24,6 +19,7 @@ from pathlib import Path
 from typing import List, Sequence, Union
 
 ALLOW_MARKER = "enter-ldsc: allow-zero-default"
+ALLOW_FLOOR_MARKER = "enter-ldsc: allow-floor"
 
 
 @dataclass(frozen=True)
@@ -44,9 +40,15 @@ def _is_zero_literal(node: ast.AST) -> bool:
     return False
 
 
-def _line_has_allow(lines: Sequence[str], lineno: int) -> bool:
+def _is_synthetic_se_floor_literal(node: ast.AST) -> bool:
+    if isinstance(node, ast.Constant) and isinstance(node.value, float):
+        return 0.0 < node.value <= 1e-17
+    return False
+
+
+def _line_has_marker(lines: Sequence[str], lineno: int, marker: str) -> bool:
     if 1 <= lineno <= len(lines):
-        return ALLOW_MARKER in lines[lineno - 1]
+        return marker in lines[lineno - 1]
     return False
 
 
@@ -56,6 +58,10 @@ def _is_types_module(path: Path) -> bool:
 
 def _is_experimental_module(path: Path) -> bool:
     return "experimental" in path.parts
+
+
+def _is_ast_guard_module(path: Path) -> bool:
+    return path.name == "ast_guard.py" and path.parent.name == "governance"
 
 
 def lint_file(path: Union[str, Path]) -> List[ASTViolation]:
@@ -68,6 +74,7 @@ def lint_file(path: Union[str, Path]) -> List[ASTViolation]:
 
     allow_bar_def = _is_types_module(p)
     in_experimental = _is_experimental_module(p)
+    in_self = _is_ast_guard_module(p)
 
     for node in ast.walk(tree):
         lineno = getattr(node, "lineno", -1)
@@ -122,13 +129,50 @@ def lint_file(path: Union[str, Path]) -> List[ASTViolation]:
                         )
                     )
 
-        # Rule 3: Silent zero-imputation patterns (bot_MISS != 0.0)
+        # Rule 3 & 4: Call-level checks
         if isinstance(node, ast.Call):
-            if _line_has_allow(lines, lineno):
+            has_zero_allow = _line_has_marker(lines, lineno, ALLOW_MARKER)
+            has_floor_allow = _line_has_marker(lines, lineno, ALLOW_FLOOR_MARKER)
+            func = node.func
+
+            # EL-009: Forbidden synthetic 1e-18 SE/variance floor in max()/np.maximum()
+            if not in_self and not has_floor_allow:
+                is_max_call = (isinstance(func, ast.Name) and func.id == "max") or (
+                    isinstance(func, ast.Attribute) and func.attr == "maximum"
+                )
+                if is_max_call and any(_is_synthetic_se_floor_literal(arg) for arg in node.args):
+                    violations.append(
+                        ASTViolation(
+                            str(p),
+                            lineno,
+                            "SYNTHETIC_SE_FLOOR",
+                            "Forbidden <=1e-17 synthetic variance/SE floor (EL-009); use evaluate_se_from_variance.",
+                        )
+                    )
+
+                # EL-019: Forbidden np.maximum(y - 1.0, 0.0) response clipping
+                if (
+                    isinstance(func, ast.Attribute)
+                    and func.attr == "maximum"
+                    and len(node.args) == 2
+                    and _is_zero_literal(node.args[1])
+                    and isinstance(node.args[0], ast.BinOp)
+                    and isinstance(node.args[0].op, ast.Sub)
+                    and isinstance(node.args[0].right, ast.Constant)
+                    and node.args[0].right.value in (1, 1.0)
+                ):
+                    violations.append(
+                        ASTViolation(
+                            str(p),
+                            lineno,
+                            "RESPONSE_CLIPPING_BIAS",
+                            "Forbidden np.maximum(chi2 - 1.0, 0.0) response clipping (EL-019).",
+                        )
+                    )
+
+            if has_zero_allow:
                 continue
 
-            func = node.func
-            # Method calls: .fillna(0), .get(k, 0), .where(c, 0), .mask(c, 0), np.nan_to_num(..., nan=0), np.where
             if isinstance(func, ast.Attribute):
                 attr = func.attr
                 if attr == "fillna":
@@ -161,7 +205,6 @@ def lint_file(path: Union[str, Path]) -> List[ASTViolation]:
                         ASTViolation(str(p), lineno, "ZERO_IMPUTATION", "Forbidden .get(key, 0) default.")
                     )
                 elif attr in ("where", "mask"):
-                    # pandas 2-arg .where(cond, 0) or numpy 3-arg np.where(cond, 0, x) / np.where(cond, x, 0)
                     if len(node.args) == 2 and _is_zero_literal(node.args[1]):
                         violations.append(
                             ASTViolation(str(p), lineno, "ZERO_IMPUTATION", f"Forbidden .{attr}(cond, 0).")

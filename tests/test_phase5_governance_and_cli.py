@@ -52,7 +52,7 @@ def test_exhaustive_1518_sheet_registry() -> None:
 def test_vpvnp_bridge0_and_border_audit() -> None:
     report = run_vpvnp_bridge0_suite(seed=2026)
     assert report.passed, f"Failed cases: {[c for c in report.cases if not c.passed]}"
-    assert report.n_passed == report.n_total == 7
+    assert report.n_passed == report.n_total == 9
 
     border_ok = border_audit_variance_floor(np.array([0.01, 0.02, 0.015]))
     border_bad = border_audit_variance_floor(np.array([0.01, 1e-9]))

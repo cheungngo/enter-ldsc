@@ -33,6 +33,8 @@ def test_aft_h2_censoring_recovery_clock_drift_and_stokes_tail() -> None:
         n_blocks=40,
         early_strata_chi2=early,
         late_strata_chi2=late,
+        early_n_eff=0.5 * n_eff,
+        late_n_eff=0.5 * n_eff,
     )
     assert res.ok
     val = res.value
