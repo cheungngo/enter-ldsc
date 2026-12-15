@@ -37,7 +37,7 @@ from enter_ldsc.types import (
     is_missing,
 )
 
-__version__ = "2.0.0"
+__version__ = "2.1.0"
 
 __all__ = [
     "__version__",
@@ -71,3 +71,5 @@ __all__ = [
     "VariantUniverse",
     "is_missing",
 ]
+
+from enter_ldsc.governance.provenance import EvidenceOrigin, ExecutionMode, LDSCEvidenceEnvelope, certify_ldsc_origin

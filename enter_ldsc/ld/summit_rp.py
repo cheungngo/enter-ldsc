@@ -133,7 +133,7 @@ def pc_residualize_genotypes(
     if n_samples < 5:
         raise ValueError(f"Need at least 5 samples to compute LD scores, got {n_samples}")
 
-    col_means = np.nanmean(x_raw, axis=0)
+    col_means = np.array([float(np.mean(x_raw[np.isfinite(x_raw[:, j]), j])) if np.any(np.isfinite(x_raw[:, j])) else float('nan') for j in range(x_raw.shape[1])], dtype=float)
     x_centered = x_raw - col_means[None, :]
     nan_mask = ~np.isfinite(x_centered)
     if np.any(nan_mask):

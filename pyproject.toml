@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "enter-ldsc"
-version = "2.0.0"
+version = "2.1.0"
 description = "Audited Python 3 LD Score Regression engine unifying CBIIT two-step parity, SUMMIT+, LDSC++ IMS-segmented regression, AFT-LDSC+, LDSPEC+, and PHBC/J-PEP under formal Enter-sheet certificates (BAR_INCREMENT=0, bot_MISS!=0.0)."
 readme = "README.md"
 license = "MIT"
@@ -40,7 +40,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-core = ["enter-core>=0.4.0"]
+core = ["enter-core>=1.1.0"]
 dev = [
     "pytest>=8.0",
     "ruff>=0.6",

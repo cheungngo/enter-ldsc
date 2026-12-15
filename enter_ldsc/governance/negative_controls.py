@@ -336,7 +336,8 @@ def run_monte_carlo_calibration(
     bias = float(mean_est - true_h2)
     rmse = float(np.sqrt(np.mean((est_arr - true_h2) ** 2)))
     emp_sd = float(np.std(est_arr, ddof=1)) if n_replicates > 1 else 0.0
-    mean_se = float(np.nanmean(se_arr))
+    fin_se = se_arr[np.isfinite(se_arr)]
+    mean_se = float(np.mean(fin_se)) if fin_se.size else float('nan')
     se_ratio = float(mean_se / emp_sd) if emp_sd > 1e-12 else float("nan")
     cov95 = float(covered / max(n_replicates, 1))
     fp_rate = float(false_positives / max(n_replicates, 1))
