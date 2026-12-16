@@ -1,4 +1,4 @@
-"""Tests for enter-ldsc v2.1.0 empirical provenance and ExecutionMode integration."""
+"""Tests for enter-ldsc empirical provenance and ExecutionMode integration (updated for v3.0.0)."""
 
 from __future__ import annotations
 
@@ -10,8 +10,8 @@ from enter_ldsc.governance.provenance import (
 )
 
 
-def test_version_is_210() -> None:
-    assert enter_ldsc.__version__ == "2.1.0"
+def test_version_is_300() -> None:
+    assert enter_ldsc.__version__ == "3.0.0"
 
 
 def test_ldsc_origin_propagation_and_promotion_gate() -> None:

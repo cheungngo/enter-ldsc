@@ -1,13 +1,69 @@
-"""Enter-LDSC v2.0.0: Audited Python 3 Genomic LD Score Regression Engine.
+"""Enter-LDSC v3.0.0 (ENTER-SIS 2.0): Audited Python 3 Genomic LD Score Regression Engine.
 
-Unifies five 2025-2026 LDSC frontiers (SUMMIT+, LDSC++ IMS-segmented regression,
-AFT-LDSC+, LDSPEC+, PHBC/J-PEP) and CBIIT/ldsc parity under formal Enter-sheet
-certificates, locking BAR_INCREMENT = 0 and bot_MISS != 0.0.
+Unifies classical two-step LDSC, SUMMIT+, LDSC++ IMS-segmented regression, AFT-LDSC+,
+LDSPEC+, PHBC/J-PEP, and ENTER-SIS 2.0 annotation-aware stratified LDSC, matched-null
+calibration, leave-one-LD-block-out sensitivity, GWAS replication overlap auditing,
+and chromosome X/PAR scope handling under BAR_INCREMENT = 0 and bot_MISS != 0.0.
 """
 
 from __future__ import annotations
 
 from enter_ldsc._compat import ENTER_CORE_VERSION, ENTER_CORE_WIRED, ExperimentalWarning
+from enter_ldsc.enrichment_engines import (
+    ENGINE_CAPABILITIES,
+    BackendExecutionStatus,
+    BinningMode,
+    EngineCapabilitySpec,
+    EnrichmentEngine,
+    EnrichmentResult,
+    LDReferenceAudit,
+    assert_engine_claim_compatible,
+    compare_enrichment_engines,
+    run_cis_window_chi2_enrichment,
+    run_ld_aware_competitive_enrichment,
+    validate_ld_reference_usage,
+)
+from enter_ldsc.governance.provenance import (
+    EvidenceOrigin,
+    ExecutionMode,
+    LDSCEvidenceEnvelope,
+    certify_ldsc_origin,
+)
+from enter_ldsc.null_and_influence import (
+    GeneFeatureRecord,
+    LeaveOneOutEntry,
+    LeaveOneOutMode,
+    LeaveOneOutReport,
+    MatchedNullAudit,
+    NullDisagreementClass,
+    NullModelComparison,
+    ReplacementPolicy,
+    compare_null_models,
+    run_leave_one_out_sensitivity,
+    run_matched_null_enrichment,
+)
+from enter_ldsc.replication_and_chrx import (
+    ChromosomeDomain,
+    ChromosomeDomainScope,
+    ChromosomeMissingReason,
+    GeneRegionAuditResult,
+    GWASStudyMetadata,
+    ReplicationAuditResult,
+    ReplicationClassification,
+    ReplicationGateway,
+    audit_gene_chromosome_domain,
+    classify_chrx_domain,
+)
+from enter_ldsc.stratified import (
+    AnnotationDefinition,
+    IdentifiabilityStatus,
+    OverlapPolicy,
+    SelectionIndependence,
+    StratifiedCategoryEstimate,
+    StratifiedLDSCResult,
+    compute_annotation_ld_scores,
+    run_stratified_ldsc,
+)
 from enter_ldsc.types import (
     BAR_INCREMENT,
     EPISTEMIC_LOCK_STATEMENT,
@@ -37,7 +93,7 @@ from enter_ldsc.types import (
     is_missing,
 )
 
-__version__ = "2.1.0"
+__version__ = "3.0.0"
 
 __all__ = [
     "__version__",
@@ -47,29 +103,72 @@ __all__ = [
     "ENTER_CORE_VERSION",
     "ExperimentalWarning",
     "AlignmentStatus",
+    "AnnotationDefinition",
     "AuditFlag",
+    "BackendExecutionStatus",
+    "BinningMode",
+    "ChromosomeDomain",
+    "ChromosomeDomainScope",
+    "ChromosomeMissingReason",
+    "ENGINE_CAPABILITIES",
+    "EngineCapabilitySpec",
+    "EnrichmentEngine",
+    "EnrichmentResult",
     "EstimateStatus",
     "EvidenceAssessment",
+    "EvidenceOrigin",
     "EvidenceScale",
     "EvidenceTier",
+    "ExecutionMode",
     "FrameAuditScope",
+    "GWASStudyMetadata",
+    "GeneFeatureRecord",
+    "GeneRegionAuditResult",
+    "IdentifiabilityStatus",
     "InterpretationScope",
     "LDComputationMode",
+    "LDReferenceAudit",
+    "LDSCEvidenceEnvelope",
+    "LeaveOneOutEntry",
+    "LeaveOneOutMode",
+    "LeaveOneOutReport",
     "LedgerOrientation",
     "Lifted",
+    "MatchedNullAudit",
     "MissingReason",
     "MissingSentinel",
+    "NullDisagreementClass",
+    "NullModelComparison",
+    "OverlapPolicy",
     "PartitionConstraint",
+    "RGUncertaintyMethod",
     "RegressionMode",
     "ReplayLevel",
+    "ReplacementPolicy",
+    "ReplicationAuditResult",
+    "ReplicationClassification",
+    "ReplicationGateway",
     "Result",
-    "RGUncertaintyMethod",
     "ScaleMetadata",
+    "SelectionIndependence",
     "SketchValidationStatus",
+    "StratifiedCategoryEstimate",
+    "StratifiedLDSCResult",
     "UncertaintyStatus",
     "ValidationStatus",
     "VariantUniverse",
+    "assert_engine_claim_compatible",
+    "audit_gene_chromosome_domain",
+    "certify_ldsc_origin",
+    "classify_chrx_domain",
+    "compare_enrichment_engines",
+    "compare_null_models",
+    "compute_annotation_ld_scores",
     "is_missing",
+    "run_cis_window_chi2_enrichment",
+    "run_ld_aware_competitive_enrichment",
+    "run_leave_one_out_sensitivity",
+    "run_matched_null_enrichment",
+    "run_stratified_ldsc",
+    "validate_ld_reference_usage",
 ]
-
-from enter_ldsc.governance.provenance import EvidenceOrigin, ExecutionMode, LDSCEvidenceEnvelope, certify_ldsc_origin

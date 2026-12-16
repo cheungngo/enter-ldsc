@@ -1,12 +1,14 @@
-"""Command-line interface (`enter-ldsc`) for the Enter-LDSC v2.0.0 audited genomic engine.
+"""Command-line interface (`enter-ldsc`) for the Enter-LDSC v3.0.0 audited genomic engine.
 
-Upgraded for v2.0.0 (EL-028, EL-029):
+Upgraded for v3.0.0 (ENTER-SIS 2.0 / Study 103E):
   - `h2` defaults to `--mode classical` (CBIIT two-step parity), supports explicit `--ld-col`
     selection (no silent column 0), and enforces explicit `--m-file` unless `--allow-inferred-m`.
   - `rg` performs signed allele harmonization via `harmonize_trait_pair` (EL-001).
   - `summit-ld` exports `.l2.ldscore.gz` and `.l2.M` when `--out` is specified.
-  - Adds `doctor`, `plan`, `harmonize`, `report`, `verify-ledger`, `replay`, `truth-table`,
-    and `readiness` subcommands.
+  - Preserves v2.x subcommands: `doctor`, `plan`, `harmonize`, `report`, `verify-ledger`,
+    `replay`, `truth-table`, and `readiness`.
+  - Adds ENTER-SIS 2.0 subcommands (Section 14.2): `audit-annotations`, `validate-reference`,
+    `audit-null`, `audit-overlap`, and `compare-engines`.
 """
 
 from __future__ import annotations
@@ -17,12 +19,18 @@ import json
 import platform
 import sys
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 import numpy as np
 
 from enter_ldsc import ENTER_CORE_VERSION, ENTER_CORE_WIRED, __version__
 from enter_ldsc.compute.planner import plan_ld_computation
+from enter_ldsc.enrichment_engines import (
+    BinningMode,
+    EnrichmentEngine,
+    assert_engine_claim_compatible,
+    validate_ld_reference_usage,
+)
 from enter_ldsc.governance.ast_guard import lint_directory
 from enter_ldsc.governance.ledger import verify_bar_increment_gate, verify_canonical_replay
 from enter_ldsc.governance.negative_controls import (
@@ -35,15 +43,49 @@ from enter_ldsc.governance.truth_table import verify_exhaustive_truth_table
 from enter_ldsc.io.cbiit_compat import read_ldscores, read_plink_bed, read_sumstats
 from enter_ldsc.io.harmonize import harmonize_trait_pair
 from enter_ldsc.ld.summit_rp import SummitLDResult, compute_summit_rp_ld_scores
+from enter_ldsc.null_and_influence import (
+    GeneFeatureRecord,
+    ReplacementPolicy,
+    compare_null_models,
+    run_matched_null_enrichment,
+)
 from enter_ldsc.pipeline import run_synthetic_five_stage_pipeline, verify_bundle_integrity
 from enter_ldsc.regress.segmented_ims import (
     fit_ldsc_pp_segmented,
     ldsc_h2_baseline,
     ldsc_rg_baseline,
 )
+from enter_ldsc.replication_and_chrx import (
+    GWASStudyMetadata,
+    ReplicationClassification,
+    ReplicationGateway,
+)
+from enter_ldsc.stratified import (
+    AnnotationDefinition,
+    OverlapPolicy,
+    SelectionIndependence,
+)
 from enter_ldsc.survival.aft_chrono import fit_aft_ldsc_h2
 from enter_ldsc.types import BAR_INCREMENT, LedgerOrientation, RegressionMode, serialize_value
 from enter_ldsc.visualization.report import generate_html_report
+
+
+def _load_structured_file(path_str: str) -> Dict[str, Any]:
+    """Load a JSON or YAML study/results file cleanly."""
+    p = Path(path_str)
+    text = p.read_text(encoding="utf-8")
+    suffix = p.suffix.lower()
+    if suffix in (".yaml", ".yml"):
+        try:
+            import yaml  # type: ignore[import-untyped]
+        except ImportError as exc:
+            raise RuntimeError("PyYAML is required to load .yaml/.yml files; use JSON or install pyyaml.") from exc
+        loaded = yaml.safe_load(text)
+    else:
+        loaded = json.loads(text)
+    if not isinstance(loaded, dict):
+        raise ValueError(f"Expected top-level mapping in {path_str}, got {type(loaded).__name__}")
+    return loaded
 
 
 def _align_sumstats_and_ld(
@@ -366,10 +408,264 @@ def _cmd_demo(args: argparse.Namespace) -> int:
     return 0 if out.oai280c_report.passed else 1
 
 
+# ---------------------------------------------------------------------------
+# v3.0.0 ENTER-SIS 2.0 CLI subcommands (Section 14.2)
+# ---------------------------------------------------------------------------
+
+
+def _cmd_audit_annotations(args: argparse.Namespace) -> int:
+    cfg = _load_structured_file(args.config)
+    raw_annots = cfg["annotations"] if "annotations" in cfg else []
+    audited: List[Dict[str, Any]] = []
+    any_block = False
+
+    for item in raw_annots:
+        sel_ind_raw = item["selection_independence"] if "selection_independence" in item else "unknown"
+        ov_raw = item["overlap_policy"] if "overlap_policy" in item else "allow_overlap_joint_model"
+        excl = tuple(item["excluded_regions"]) if "excluded_regions" in item else ()
+        adef = AnnotationDefinition(
+            name=str(item["name"]) if "name" in item else "",
+            version=str(item["version"]) if "version" in item else "",
+            construction_method=str(item["construction_method"]) if "construction_method" in item else "",
+            genomic_build=str(item["genomic_build"]) if "genomic_build" in item else "",
+            gene_source=str(item["gene_source"]) if "gene_source" in item else "",
+            gene_selection_basis=str(item["gene_selection_basis"]) if "gene_selection_basis" in item else "",
+            selection_independence=SelectionIndependence(sel_ind_raw),
+            interval_definition=str(item["interval_definition"]) if "interval_definition" in item else "",
+            ancestry=str(item["ancestry"]) if "ancestry" in item else "",
+            reference_panel=str(item["reference_panel"]) if "reference_panel" in item else "",
+            overlap_policy=OverlapPolicy(ov_raw),
+            excluded_regions=excl,
+            scientific_scope=str(item["scientific_scope"]) if "scientific_scope" in item else "",
+            is_baseline=bool(item["is_baseline"]) if "is_baseline" in item else False,
+        )
+        fl = adef.validate()
+        blocked = any(f.severity == "BLOCK" for f in fl)
+        if blocked:
+            any_block = True
+        audited.append(
+            {
+                "name": adef.name,
+                "passed": not blocked,
+                "flags": [f.to_dict() for f in fl],
+            }
+        )
+
+    payload = {
+        "command": "audit-annotations",
+        "version": __version__,
+        "n_annotations": len(audited),
+        "passed": (len(audited) > 0) and (not any_block),
+        "bar_increment": BAR_INCREMENT,
+        "annotations": audited,
+    }
+    print(json.dumps(serialize_value(payload), indent=2))
+    return 0 if payload["passed"] else 1
+
+
+def _cmd_validate_reference(args: argparse.Namespace) -> int:
+    cfg = _load_structured_file(args.config)
+    ref_panel = cfg["reference_panel"] if "reference_panel" in cfg else None
+    filename_hint = bool(cfg["filename_hint_only"]) if "filename_hint_only" in cfg else False
+    ld_scores_arr = np.asarray(cfg["ld_scores"], dtype=np.float64) if ("ld_scores" in cfg and cfg["ld_scores"] is not None) else None
+    ld_blocks = cfg["ld_block_ids"] if ("ld_block_ids" in cfg and cfg["ld_block_ids"] is not None) else None
+    r_mat = np.asarray(cfg["r_matrix"], dtype=np.float64) if ("r_matrix" in cfg and cfg["r_matrix"] is not None) else None
+
+    audit = validate_ld_reference_usage(
+        reference_panel=ref_panel,
+        ld_scores=ld_scores_arr,
+        ld_block_ids=ld_blocks,
+        r_matrix=r_mat,
+        filename_hint_only=filename_hint,
+    )
+    payload = {
+        "command": "validate-reference",
+        "version": __version__,
+        "passed": audit.ld_data_validated,
+        "bar_increment": BAR_INCREMENT,
+        "ld_audit": serialize_value(audit),
+    }
+    print(json.dumps(payload, indent=2))
+    return 0 if audit.ld_data_validated else 1
+
+
+def _cmd_audit_null(args: argparse.Namespace) -> int:
+    cfg = _load_structured_file(args.results)
+    null_audit_obj = None
+    null_res_dict: Optional[Dict[str, Any]] = None
+
+    if "targets" in cfg and "background" in cfg:
+        targets = [
+            GeneFeatureRecord(
+                gene_id=str(r["gene_id"]),
+                chi2_stat=float(r["chi2_stat"]),
+                gene_length=float(r["gene_length"]),
+                n_variants=int(r["n_variants"]),
+                mean_ld_score=float(r["mean_ld_score"]),
+                chrom=str(r["chrom"]) if "chrom" in r else "1",
+                ld_block_id=str(r["ld_block_id"]) if ("ld_block_id" in r and r["ld_block_id"] is not None) else None,
+            )
+            for r in cfg["targets"]
+        ]
+        background = [
+            GeneFeatureRecord(
+                gene_id=str(r["gene_id"]),
+                chi2_stat=float(r["chi2_stat"]),
+                gene_length=float(r["gene_length"]),
+                n_variants=int(r["n_variants"]),
+                mean_ld_score=float(r["mean_ld_score"]),
+                chrom=str(r["chrom"]) if "chrom" in r else "1",
+                ld_block_id=str(r["ld_block_id"]) if ("ld_block_id" in r and r["ld_block_id"] is not None) else None,
+            )
+            for r in cfg["background"]
+        ]
+        n_perm = int(cfg["n_permutations"]) if "n_permutations" in cfg else 200
+        policy_raw = str(cfg["replacement_policy"]) if "replacement_policy" in cfg else "without_replacement"
+        seed = int(cfg["seed"]) if "seed" in cfg else 42
+        min_bg = int(cfg["min_eligible_background"]) if "min_eligible_background" in cfg else 250
+        res = run_matched_null_enrichment(
+            targets=targets,
+            background=background,
+            n_permutations=n_perm,
+            replacement_policy=ReplacementPolicy(policy_raw),
+            seed=seed,
+            min_eligible_background=min_bg,
+        )
+        null_res_dict = serialize_value(res.to_dict())
+        if res.ok and not isinstance(res.value, type(None)):
+            null_audit_obj = res.value
+
+    comp_dict: Optional[Dict[str, Any]] = None
+    ceiling = False
+    if "parametric_p" in cfg or "empirical_p" in cfg:
+        p_param = float(cfg["parametric_p"]) if ("parametric_p" in cfg and cfg["parametric_p"] is not None) else None
+        p_emp = float(cfg["empirical_p"]) if ("empirical_p" in cfg and cfg["empirical_p"] is not None) else None
+        n_perm_c = int(cfg["n_permutations"]) if "n_permutations" in cfg else 1000
+        locus_dom = bool(cfg["locus_dominated"]) if "locus_dominated" in cfg else False
+        comp = compare_null_models(
+            parametric_p=p_param,
+            empirical_p=p_emp,
+            n_permutations=n_perm_c,
+            matched_null_audit=null_audit_obj,  # type: ignore[arg-type]
+            locus_dominated=locus_dom,
+        )
+        comp_dict = serialize_value(comp)
+        ceiling = comp.evidence_ceiling_imposed
+
+    support_ok = True if null_audit_obj is None else bool(getattr(null_audit_obj, "support_adequate", False))
+    passed = support_ok and (not ceiling)
+    payload = {
+        "command": "audit-null",
+        "version": __version__,
+        "passed": passed,
+        "bar_increment": BAR_INCREMENT,
+        "matched_null": null_res_dict,
+        "null_comparison": comp_dict,
+    }
+    print(json.dumps(serialize_value(payload), indent=2))
+    return 0 if passed else 1
+
+
+def _cmd_audit_overlap(args: argparse.Namespace) -> int:
+    cfg = _load_structured_file(args.config)
+    d_raw = cfg["discovery"]
+    r_raw = cfg["replication"] if "replication" in cfg else None
+
+    disc = GWASStudyMetadata(
+        accession=str(d_raw["accession"]),
+        phenotype=str(d_raw["phenotype"]),
+        ancestry=str(d_raw["ancestry"]),
+        genomic_build=str(d_raw["genomic_build"]),
+        constituent_cohorts=tuple(d_raw["constituent_cohorts"]) if "constituent_cohorts" in d_raw else (),
+        artifact_available=bool(d_raw["artifact_available"]) if "artifact_available" in d_raw else True,
+        http_status=int(d_raw["http_status"]) if ("http_status" in d_raw and d_raw["http_status"] is not None) else None,
+    )
+    rep: Optional[GWASStudyMetadata] = None
+    if r_raw is not None:
+        rep = GWASStudyMetadata(
+            accession=str(r_raw["accession"]),
+            phenotype=str(r_raw["phenotype"]),
+            ancestry=str(r_raw["ancestry"]),
+            genomic_build=str(r_raw["genomic_build"]),
+            constituent_cohorts=tuple(r_raw["constituent_cohorts"]) if "constituent_cohorts" in r_raw else (),
+            artifact_available=bool(r_raw["artifact_available"]) if "artifact_available" in r_raw else True,
+            http_status=int(r_raw["http_status"]) if ("http_status" in r_raw and r_raw["http_status"] is not None) else None,
+        )
+
+    gw = ReplicationGateway()
+    res = gw.audit_replication(
+        discovery=disc,
+        replication=rep,
+        discovery_effect=float(cfg["discovery_effect"]) if ("discovery_effect" in cfg and cfg["discovery_effect"] is not None) else None,
+        replication_effect=float(cfg["replication_effect"]) if ("replication_effect" in cfg and cfg["replication_effect"] is not None) else None,
+        replication_p=float(cfg["replication_p"]) if ("replication_p" in cfg and cfg["replication_p"] is not None) else None,
+        claimed_independent=bool(cfg["claimed_independent"]) if "claimed_independent" in cfg else False,
+    )
+    audit_val = res.value
+    is_ind = (
+        res.ok
+        and hasattr(audit_val, "classification")
+        and audit_val.classification == ReplicationClassification.INDEPENDENT_REPLICATION  # type: ignore[union-attr]
+    )
+    payload = {
+        "command": "audit-overlap",
+        "version": __version__,
+        "passed": bool(is_ind),
+        "bar_increment": BAR_INCREMENT,
+        "result": serialize_value(res.to_dict()),
+    }
+    print(json.dumps(payload, indent=2))
+    return 0 if is_ind else 1
+
+
+def _cmd_compare_engines(args: argparse.Namespace) -> int:
+    cfg = _load_structured_file(args.results)
+    runs = cfg["runs"] if "runs" in cfg else []
+    checked: List[Dict[str, Any]] = []
+    any_block = False
+
+    for entry in runs:
+        eng = EnrichmentEngine(str(entry["engine"]))
+        bmode = BinningMode(str(entry["binning_mode"]))
+        claim_h2 = bool(entry["claimed_partitioned_heritability"]) if "claimed_partitioned_heritability" in entry else False
+        claim_ld = bool(entry["claimed_empirical_ld"]) if "claimed_empirical_ld" in entry else False
+        h_label = str(entry["hypothesis_label"]) if ("hypothesis_label" in entry and entry["hypothesis_label"] is not None) else None
+        fl = assert_engine_claim_compatible(
+            engine=eng,
+            binning_mode=bmode,
+            claimed_partitioned_heritability=claim_h2,
+            claimed_empirical_ld=claim_ld,
+            hypothesis_label=h_label,
+        )
+        blocked = any(f.severity == "BLOCK" for f in fl)
+        if blocked:
+            any_block = True
+        checked.append(
+            {
+                "engine": eng.value,
+                "binning_mode": bmode.value,
+                "enrichment_ratio": entry["enrichment_ratio"] if "enrichment_ratio" in entry else None,
+                "compatible": not blocked,
+                "flags": [f.to_dict() for f in fl],
+            }
+        )
+
+    payload = {
+        "command": "compare-engines",
+        "version": __version__,
+        "n_runs": len(checked),
+        "passed": (len(checked) > 0) and (not any_block),
+        "bar_increment": BAR_INCREMENT,
+        "runs": checked,
+    }
+    print(json.dumps(serialize_value(payload), indent=2))
+    return 0 if payload["passed"] else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="enter-ldsc",
-        description="Enter-LDSC v2.0.0: Audited Python 3 Genomic LD Score Regression Engine (BAR_INCREMENT=0).",
+        description="Enter-LDSC v3.0.0: Audited Python 3 Genomic LD Score Regression Engine (ENTER-SIS 2.0, BAR_INCREMENT=0).",
     )
     parser.add_argument("--version", action="version", version=f"enter-ldsc {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -459,7 +755,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_tt = sub.add_parser("truth-table", help="Verify exhaustive 2^14 = 16,384-state governance invariant truth table.")
     p_tt.set_defaults(func=_cmd_truth_table)
 
-    p_rd = sub.add_parser("readiness", help="Evaluate all v2.0.0 release readiness gates and emit JSON scorecard.")
+    p_rd = sub.add_parser("readiness", help="Evaluate all release readiness gates and emit JSON scorecard.")
     p_rd.add_argument("--replicates", type=int, default=20)
     p_rd.add_argument("--seed", type=int, default=2026)
     p_rd.add_argument("--out", default=None)
@@ -484,6 +780,27 @@ def build_parser() -> argparse.ArgumentParser:
     p_demo.add_argument("--seed", type=int, default=2026)
     p_demo.add_argument("--output-dir", default=None)
     p_demo.set_defaults(func=_cmd_demo)
+
+    # Section 14.2 ENTER-SIS 2.0 subcommands
+    p_aa = sub.add_parser("audit-annotations", help="Validate AnnotationDefinition contracts and selection independence (LDSC-02).")
+    p_aa.add_argument("config", help="Path to study annotation config (.json or .yaml)")
+    p_aa.set_defaults(func=_cmd_audit_annotations)
+
+    p_vr = sub.add_parser("validate-reference", help="Validate that LD reference data were read and verified (LDSC-04).")
+    p_vr.add_argument("config", help="Path to LD reference config (.json or .yaml)")
+    p_vr.set_defaults(func=_cmd_validate_reference)
+
+    p_an = sub.add_parser("audit-null", help="Audit matched-null support and parametric vs empirical null disagreement (LDSC-05/06).")
+    p_an.add_argument("results", help="Path to null-audit results/inputs (.json or .yaml)")
+    p_an.set_defaults(func=_cmd_audit_null)
+
+    p_ao = sub.add_parser("audit-overlap", help="Audit GWAS cohort membership and replication sample overlap (LDSC-08 / E103-22).")
+    p_ao.add_argument("config", help="Path to replication provenance config (.json or .yaml)")
+    p_ao.set_defaults(func=_cmd_audit_overlap)
+
+    p_ce = sub.add_parser("compare-engines", help="Compare enrichment engines and enforce ESI-010/ESI-011 boundaries (LDSC-01/04).")
+    p_ce.add_argument("results", help="Path to engine comparison results (.json or .yaml)")
+    p_ce.set_defaults(func=_cmd_compare_engines)
 
     return parser
 
